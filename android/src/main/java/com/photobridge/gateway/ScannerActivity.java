@@ -1,0 +1,11 @@
+package com.photobridge.gateway;
+import android.app.*;import android.content.*;import android.hardware.Camera;import android.os.*;import android.view.*;import android.widget.*;import com.google.zxing.*;import com.google.zxing.common.HybridBinarizer;import com.google.zxing.qrcode.QRCodeReader;
+public class ScannerActivity extends Activity implements SurfaceHolder.Callback{
+    Camera camera; long last; boolean done;
+    public void onCreate(Bundle b){super.onCreate(b);LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setBackgroundColor(0xff161b17);TextView t=new TextView(this);t.setText("Scan the QR code on your Windows PC");t.setTextColor(-1);t.setTextSize(18);t.setPadding(20,35,20,20);l.addView(t);SurfaceView s=new SurfaceView(this);l.addView(s,new LinearLayout.LayoutParams(-1,0,1));s.getHolder().addCallback(this);Button cancel=new Button(this);cancel.setText("Cancel");cancel.setOnClickListener(v->finish());l.addView(cancel);setContentView(l);}
+    public void surfaceCreated(SurfaceHolder h){try{camera=Camera.open();camera.setDisplayOrientation(90);camera.setPreviewDisplay(h);Camera.Parameters p=camera.getParameters();if(p.getSupportedFocusModes().contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)){p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);camera.setParameters(p);}camera.setPreviewCallback((data,c)->{long now=SystemClock.elapsedRealtime();if(done||now-last<250)return;last=now;try{Camera.Size size=c.getParameters().getPreviewSize();PlanarYUVLuminanceSource src=new PlanarYUVLuminanceSource(data,size.width,size.height,0,0,size.width,size.height,false);String code=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(src))).getText();if(code.startsWith("PB1|")){done=true;setResult(RESULT_OK,new Intent().putExtra("code",code));finish();}}catch(Exception ignored){}});camera.startPreview();}catch(Exception e){Toast.makeText(this,"Camera unavailable. Paste the pairing code instead.",Toast.LENGTH_LONG).show();finish();}}
+    public void surfaceChanged(SurfaceHolder h,int f,int w,int y){}
+    public void surfaceDestroyed(SurfaceHolder h){release();}
+    protected void onPause(){release();super.onPause();}
+    void release(){if(camera!=null){try{camera.setPreviewCallback(null);camera.stopPreview();camera.release();}catch(Exception ignored){}camera=null;}}
+}

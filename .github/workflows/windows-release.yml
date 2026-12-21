@@ -1,0 +1,67 @@
+name: Windows release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: photobridge-windows-release
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Set build identity
+        shell: pwsh
+        run: |
+          $cfg = Get-Content release_config.json -Raw | ConvertFrom-Json
+          @{version=$cfg.version;build=[int]$env:GITHUB_RUN_NUMBER;repository=$env:GITHUB_REPOSITORY.ToLower()} | ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM release_config.json
+      - name: Test and install dependencies
+        run: |
+          python -m pip install -r requirements-build.txt
+          python -m unittest discover -s tests -v
+          node tests/ui_smoke.js
+      - name: Build desktop executable
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --windowed --onedir --name PhotoBridge --icon assets/PhotoBridge.ico --add-data "assets;assets" --add-data "ui;ui" --add-data "release_config.json;." --add-data "apply_update.ps1;." --collect-all webview --hidden-import pystray._win32 app.py
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Install NSIS and build installer
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          $asset = "PhotoBridge-Windows-Setup-build-$env:GITHUB_RUN_NUMBER.exe"
+          & $nsis /NOCD "/DBUILD=$env:GITHUB_RUN_NUMBER" "/DOUTFILE=$asset" installer/PhotoBridge.nsi
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $asset) -or (Get-Item $asset).Length -lt 102400) { throw 'Installer build failed' }
+          Get-FileHash $asset -Algorithm SHA256
+      - name: Install and uninstall smoke test
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path "PhotoBridge-Windows-Setup-build-$env:GITHUB_RUN_NUMBER.exe").Path
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\PhotoBridge'
+          $data = Join-Path $env:LOCALAPPDATA 'PhotoBridge'
+          New-Item -ItemType Directory -Path $data -Force | Out-Null
+          'preserve' | Set-Content (Join-Path $data 'ci-sentinel.txt')
+          $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+          if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $app 'PhotoBridge.exe'))) { throw 'Silent installation failed' }
+          $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw 'Silent reinstall failed' }
+          $p = Start-Process -FilePath (Join-Path $app 'Uninstall.exe') -ArgumentList '/S' -PassThru -Wait
+          if ($p.ExitCode -ne 0 -or (Test-Path $app) -or -not (Test-Path (Join-Path $data 'ci-sentinel.txt'))) { throw 'Uninstall/preservation smoke test failed' }
+      - name: Publish installer
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: PhotoBridge Windows build-${{ github.run_number }}
+          make_latest: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: PhotoBridge-Windows-Setup-build-${{ github.run_number }}.exe
