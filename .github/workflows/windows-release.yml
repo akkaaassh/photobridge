@@ -11,8 +11,8 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           architecture: x64
@@ -41,6 +41,14 @@ jobs:
           & $nsis /NOCD "/DBUILD=$env:GITHUB_RUN_NUMBER" "/DOUTFILE=$asset" installer/PhotoBridge.nsi
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $asset) -or (Get-Item $asset).Length -lt 102400) { throw 'Installer build failed' }
           Get-FileHash $asset -Algorithm SHA256
+      - name: Validate PowerShell scripts
+        shell: powershell
+        run: |
+          foreach ($path in @('installer/install_payload.ps1','apply_update.ps1')) {
+            $tokens=$null; $errors=$null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path),[ref]$tokens,[ref]$errors) | Out-Null
+            if($errors){ $errors | Format-List | Out-String | Write-Host; throw "PowerShell syntax error in $path" }
+          }
       - name: Install and uninstall smoke test
         shell: pwsh
         run: |
@@ -50,10 +58,14 @@ jobs:
           New-Item -ItemType Directory -Path $data -Force | Out-Null
           'preserve' | Set-Content (Join-Path $data 'ci-sentinel.txt')
           $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+          Write-Host "Install exit=$($p.ExitCode) appExists=$(Test-Path (Join-Path $app 'PhotoBridge.exe'))"
+          if (Test-Path (Join-Path $env:TEMP 'PhotoBridge-install.log')) { Get-Content (Join-Path $env:TEMP 'PhotoBridge-install.log') } else { Write-Host 'Installer log missing' }
           if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $app 'PhotoBridge.exe'))) { throw 'Silent installation failed' }
           $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+          Get-Content (Join-Path $env:TEMP 'PhotoBridge-install.log') -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { throw 'Silent reinstall failed' }
           $p = Start-Process -FilePath (Join-Path $app 'Uninstall.exe') -ArgumentList '/S' -PassThru -Wait
+          Get-Content (Join-Path $env:TEMP 'PhotoBridge-install.log') -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0 -or (Test-Path $app) -or -not (Test-Path (Join-Path $data 'ci-sentinel.txt'))) { throw 'Uninstall/preservation smoke test failed' }
       - name: Publish installer
         uses: softprops/action-gh-release@v3
