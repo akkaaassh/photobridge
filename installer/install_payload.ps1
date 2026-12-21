@@ -25,6 +25,12 @@ function Guard {
     }
   }
 }
+function File-SHA256([string]$path){
+  $alg=[System.Security.Cryptography.SHA256]::Create()
+  $stream=[System.IO.File]::OpenRead($path)
+  try { return ([System.BitConverter]::ToString($alg.ComputeHash($stream))).Replace('-','').ToLowerInvariant() }
+  finally { $stream.Dispose();$alg.Dispose() }
+}
 function Inventory($root) {
   $prefix=$root.TrimEnd('\')+'\'
   $items=@()
@@ -36,7 +42,7 @@ function Inventory($root) {
       if($entry.Attributes -band [IO.FileAttributes]::ReparsePoint){throw "Unexpected link: $($entry.FullName)"}
       if($entry.PSIsContainer){$stack.Push($entry.FullName)}
       elseif($entry.FullName -ne (Join-Path $root $manifest)){
-        $items+= [PSCustomObject]@{path=$entry.FullName.Substring($prefix.Length);sha=(Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash }
+        $items+= [PSCustomObject]@{path=$entry.FullName.Substring($prefix.Length);sha=(File-SHA256 $entry.FullName) }
       }
     }
   }

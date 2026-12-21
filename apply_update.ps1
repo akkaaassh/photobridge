@@ -3,6 +3,12 @@ $ErrorActionPreference='Stop'
 $exe=Join-Path $env:LOCALAPPDATA 'Programs\PhotoBridge\PhotoBridge.exe'
 $log=Join-Path $env:TEMP 'PhotoBridge-update.log'
 function Log([string]$s){ Add-Content -LiteralPath $log -Value ("{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date),$s) }
+function File-SHA256([string]$path){
+  $alg=[System.Security.Cryptography.SHA256]::Create()
+  $stream=[System.IO.File]::OpenRead($path)
+  try { return ([System.BitConverter]::ToString($alg.ComputeHash($stream))).Replace('-','').ToLowerInvariant() }
+  finally { $stream.Dispose();$alg.Dispose() }
+}
 $success=$false
 try {
     Log "Starting update to build-$TargetBuild; waiting for PID $WaitPid"
@@ -10,7 +16,7 @@ try {
     if ($proc -and -not $proc.WaitForExit(120000)) { throw 'PhotoBridge did not exit. No installer was run.' }
     if (Get-Process -Name PhotoBridge -ErrorAction SilentlyContinue) { throw 'Another PhotoBridge instance is running.' }
     if ((Get-Item -LiteralPath $Installer).Length -lt 102400) { throw 'Installer too small' }
-    if ((Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash -ne $Digest) { throw 'Installer checksum changed' }
+    if ((File-SHA256 $Installer) -ne $Digest) { throw 'Installer checksum changed' }
     Log 'Checksum rechecked. Starting silent installer /S'
     $p=Start-Process -FilePath $Installer -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
     Log "Installer exit code $($p.ExitCode)"
