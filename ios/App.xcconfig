@@ -4,7 +4,8 @@
 PRODUCT_BUNDLE_IDENTIFIER = com.akash.photobridge
 PRODUCT_NAME = PhotoBridge
 MARKETING_VERSION = 0.6
-CURRENT_PROJECT_VERSION = 1
+// Raise this for every install, so iOS notices that the app changed.
+CURRENT_PROJECT_VERSION = 2
 CODE_SIGN_STYLE = Automatic
 TARGETED_DEVICE_FAMILY = 1
 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
