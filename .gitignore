@@ -20,3 +20,12 @@ gateway-cert.pem
 
 *.exe
 dev-hub/
+
+# iPhone app
+ios/build/
+ios/Core/.build/
+ios/Signing.xcconfig
+xcuserdata/
+DerivedData/
+*.mobileprovision
+*.xcresult

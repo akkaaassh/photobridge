@@ -1,0 +1,92 @@
+import Foundation
+
+/// One file, exactly as the hub expects it.
+public struct UploadItem: Codable, Equatable, Sendable {
+    public var sha: String
+    public var size: Int64
+    public var name: String
+    public var asset_id: String
+    public var resource: ResourceKind
+    public var captured_at: String?
+
+    public init(sha: String, size: Int64, name: String, assetID: String, resource: ResourceKind, capturedAt: String?) {
+        self.sha = sha; self.size = size; self.name = name
+        asset_id = assetID; self.resource = resource; captured_at = capturedAt
+    }
+
+    public static func timestamp(_ date: Date, zone: TimeZone = .current) -> String {
+        date.formatted(Date.ISO8601FormatStyle(timeZone: zone).year().month().day()
+            .timeZone(separator: .colon).time(includingFractionalSeconds: false))
+    }
+}
+
+/// The only three replies that mean the PC has the file. Nothing else can earn a tick.
+public enum StoredState: String, Codable, Sendable, Comparable {
+    case archived, onPixel = "on_pixel", confirmed
+    private var rank: Int { switch self { case .archived: 0; case .onPixel: 1; case .confirmed: 2 } }
+    public static func < (a: Self, b: Self) -> Bool { a.rank < b.rank }
+}
+
+public struct UploadReply: Decodable, Equatable, Sendable {
+    public var state: String
+    public var offset: Int64?
+    public var stored: StoredState? { StoredState(rawValue: state) }
+    public init(state: String, offset: Int64?) { self.state = state; self.offset = offset }
+}
+
+public struct HubStatus: Decodable, Equatable, Sendable {
+    public var ready: Bool
+    public var hub: String
+    public var files: Int
+    public init(ready: Bool, hub: String, files: Int) { self.ready = ready; self.hub = hub; self.files = files }
+}
+
+public struct PairReply: Decodable, Sendable {
+    public var token: String
+    public var `protocol`: Int
+    public var role: String
+    public var hub: String
+}
+
+/// Every way a call can go wrong, following the error table in docs/IPHONE_API.md.
+public enum HubError: Error, Equatable, LocalizedError {
+    case pairAgain                      // 401
+    case resume(Int64)                  // 409 offset
+    case beginAgain                     // 409 begin_required
+    case busy                           // 409 busy
+    case exportAgain                    // 409 checksum_mismatch
+    case rejected(String)               // 400: this file only
+    case libraryUnavailable(String)     // 503: stop
+    case server(String)                 // anything unexpected
+    case unreachable(String)
+    case wrongCertificate
+
+    public init(status: Int, body: Data) {
+        struct Reply: Decodable { var error: String?; var code: String?; var offset: Int64? }
+        let reply = try? JSONDecoder().decode(Reply.self, from: body)
+        let text = reply?.error ?? "The PC answered with error \(status)."
+        switch (status, reply?.code) {
+        case (401, _): self = .pairAgain
+        case (409, "offset"): self = reply?.offset.map { .resume($0) } ?? .beginAgain
+        case (409, "begin_required"): self = .beginAgain
+        case (409, "busy"): self = .busy
+        case (409, "checksum_mismatch"): self = .exportAgain
+        case (400, _): self = .rejected(text)
+        case (503, _): self = .libraryUnavailable(text)
+        default: self = .server(text)
+        }
+    }
+
+    public var errorDescription: String? {
+        switch self {
+        case .pairAgain: "This iPhone is no longer paired with the PC. Pair it again."
+        case .resume, .beginAgain, .busy: "The PC is busy with this file. It will be tried again."
+        case .exportAgain: "The file arrived damaged three times. Tap Retry to send it again."
+        case .rejected(let why): "The PC did not accept this file: \(why)"
+        case .libraryUnavailable(let why): why
+        case .server(let why): why
+        case .unreachable: "Can’t reach the PC. Check that PhotoBridge is running and both are on the same Wi-Fi."
+        case .wrongCertificate: "A computer answered, but it is not the PC you paired with. Nothing was sent."
+        }
+    }
+}
