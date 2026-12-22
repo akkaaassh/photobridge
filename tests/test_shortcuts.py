@@ -1,5 +1,6 @@
 import hashlib,json,tempfile,unittest,os
 from pathlib import Path
+from unittest.mock import patch
 from core import Engine,UPLOADS,CONTROL
 class ShortcutsTests(unittest.TestCase):
     def setUp(self):
@@ -41,3 +42,13 @@ class ShortcutsTests(unittest.TestCase):
         sha,_=self.put(b"a");self.e.scan_shortcuts(self.src,self.master)
         with self.assertRaises(InterruptedError):self.e.export_index(self.src,stop=lambda:True)
         self.assertEqual(p.read_bytes(),prior)
+    def test_wrong_hash_is_reported_once(self):
+        self.put(b"expected",b"other bytes")
+        self.assertEqual(self.e.scan_shortcuts(self.src,self.master)["waiting"],1)
+        with patch("core.MISMATCH_AFTER",0):
+            for _ in range(3):self.assertEqual(self.e.scan_shortcuts(self.src,self.master)["mismatch"],1)
+        self.assertEqual(len([x for x in self.e.events() if "does not match" in x["message"]]),1)
+    def test_index_not_rewritten_without_changes(self):
+        self.put(b"a");self.e.scan_shortcuts(self.src,self.master);p=self.control/"backup-index.json"
+        self.e.export_index(self.src);p.write_text("marker");self.e.export_index(self.src);self.assertEqual(p.read_text(),"marker")
+        self.put(b"b");self.e.scan_shortcuts(self.src,self.master);self.assertEqual(len(self.index()["hashes"]),2)

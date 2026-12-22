@@ -1,8 +1,8 @@
-import os, tempfile, unittest, time
+import datetime, os, sqlite3, tempfile, unittest, time
 from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from core import Engine,hash_file
+from core import Engine,HEIF,file_date,hash_file,safe_name
 
 class ArchiveTests(unittest.TestCase):
     def setUp(self):
@@ -77,13 +77,44 @@ class ArchiveTests(unittest.TestCase):
         self.assertTrue(p.exists())
         self.assertFalse(any(self.master.rglob("*.part")))
         self.assertEqual(self.scan()["added"],1)
-    def test_collision_no_overwrite(self):
-        p=self.write("old.jpg")
-        self.scan()
-        dest=Path(self.e.list_media()[0]["path"])
-        dest.write_bytes(b"corrupt")
+    def test_damaged_copy_is_repaired_and_kept_aside(self):
+        self.write("old.jpg");self.scan()
+        dest=Path(self.e.list_media()[0]["path"]);dest.write_bytes(b"corrupt")
         self.write("copy.jpg")
-        self.assertEqual(self.scan()["errors"],1)
-        self.assertEqual(dest.read_bytes(),b"corrupt")
+        self.assertEqual(self.scan()["repaired"],1)
+        self.assertEqual(dest.read_bytes(),b"image data")
+        self.assertEqual([p.read_bytes() for p in dest.parent.glob("*.damaged-*")],[b"corrupt"])
+        self.assertEqual(self.e.stats()["errors"],0);self.assertEqual(self.e.stats()["count"],1)
+    def test_original_names_and_collisions(self):
+        self.write("a/IMG_1234.HEIC",b"one");self.write("b/IMG_1234.HEIC",b"two");self.write("c/renamed.HEIC",b"one")
+        r=self.scan();self.assertEqual((r["added"],r["duplicate"]),(2,1))
+        self.assertEqual(sorted(Path(x["path"]).name for x in self.e.list_media()),["IMG_1234 (2).HEIC","IMG_1234.HEIC"])
+    def test_safe_names(self):
+        self.assertEqual(safe_name("IMG_1.HEIC"),("IMG_1",".HEIC"));self.assertEqual(safe_name("../a:b.jpg"),("_a_b",".jpg"))
+        self.assertEqual(safe_name("CON.jpg"),("_CON",".jpg"));self.assertEqual(safe_name("फोटो.mov"),("फोटो",".mov"))
+    def test_missing_copy_recovers_by_itself(self):
+        self.write("x.jpg");self.scan();p=Path(self.e.list_media()[0]["path"]);p.rename(p.with_suffix(".away"))
+        self.e.verify();self.assertEqual(self.e.stats()["errors"],1);self.assertEqual(self.e.recheck_errors(),0)
+        p.with_suffix(".away").rename(p);self.assertEqual(self.e.recheck_errors(),1);self.assertEqual(self.e.stats()["pending"],1)
+    def test_upgrade_from_previous_schema_keeps_everything(self):
+        self.write("old.jpg");self.scan();old=self.e.list_media()
+        c=sqlite3.connect(self.e.db_path);c.executescript("PRAGMA user_version=0;DROP TABLE phone_items;");c.close()
+        e=Engine(self.e.db_path);self.assertEqual(e.list_media(),old)
+        self.assertEqual(len(list((self.e.db_path.parent/"backups").glob("library-before-schema-2.sqlite3"))),1)
+    def test_backups_rotate(self):
+        folder=self.e.db_path.parent/"backups";folder.mkdir()
+        for d in range(1,20):(folder/f"library-2026-01-{d:02d}.sqlite3").write_bytes(b"x")
+        p=self.e.backup();self.assertEqual(len(list(folder.glob("library-2*.sqlite3"))),14)
+        c=sqlite3.connect(p);self.assertEqual(c.execute("SELECT COUNT(*) FROM media").fetchone()[0],0);c.close()
+    def test_heic_and_video_dates(self):
+        if HEIF:
+            import pillow_heif;from PIL import Image
+            ex=Image.Exif();ex[306]="2019:05:04 10:00:00"
+            pillow_heif.from_pillow(Image.new("RGB",(300,300))).save(self.root/"a.heic",exif=ex.tobytes())
+            self.assertEqual(file_date(self.root/"a.heic")[0].isoformat(),"2019-05-04T10:00:00")
+        moov=b"mvhd"+bytes(100)+b"2021-06-07T08:09:10+0530"
+        (self.root/"v.MOV").write_bytes((20).to_bytes(4,"big")+b"ftypqt  "+bytes(8)+(5000).to_bytes(4,"big")+b"mdat"+bytes(4992)+(8+len(moov)).to_bytes(4,"big")+b"moov"+moov)
+        self.assertEqual(file_date(self.root/"v.MOV"),(datetime.datetime(2021,6,7,8,9,10),"Video metadata"))
+        (self.root/"bad.mov").write_bytes(b"junk"*9);self.assertEqual(file_date(self.root/"bad.mov")[1],"File modified time")
 
 if __name__=="__main__":unittest.main()

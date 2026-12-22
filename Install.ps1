@@ -39,7 +39,7 @@ try {
     Check-Native 'Dependency installation failed'
     Write-Host 'Building PhotoBridge.exe. This can take a few minutes...'
     $assets = Join-Path $PSScriptRoot 'assets'
-    & $venvPython -m PyInstaller --noconfirm --clean --windowed --onedir --name PhotoBridge --icon (Join-Path $assets 'PhotoBridge.ico') --add-data "$assets;assets" --add-data "$(Join-Path $PSScriptRoot 'ui');ui" --add-data "$(Join-Path $PSScriptRoot 'release_config.json');." --add-data "$(Join-Path $PSScriptRoot 'apply_update.ps1');." --collect-all webview --hidden-import pystray._win32 --distpath (Join-Path $work 'dist') --workpath (Join-Path $work 'build') --specpath $work (Join-Path $PSScriptRoot 'app.py')
+    & $venvPython -m PyInstaller --noconfirm --clean --windowed --onedir --name PhotoBridge --icon (Join-Path $assets 'PhotoBridge.ico') --add-data "$assets;assets" --add-data "$(Join-Path $PSScriptRoot 'ui');ui" --add-data "$(Join-Path $PSScriptRoot 'release_config.json');." --add-data "$(Join-Path $PSScriptRoot 'apply_update.ps1');." --collect-all webview --collect-all pillow_heif --collect-submodules zeroconf --hidden-import pystray._win32 --distpath (Join-Path $work 'dist') --workpath (Join-Path $work 'build') --specpath $work (Join-Path $PSScriptRoot 'app.py')
     Check-Native 'Executable build failed'
     $built = Join-Path $work 'dist\PhotoBridge'
     if (-not (Test-Path (Join-Path $built 'PhotoBridge.exe'))) { throw 'The executable was not created.' }

@@ -7,3 +7,5 @@ main{background:var(--base);border:1px solid var(--line);border-radius:20px;disp
 @media(max-width:930px){.shell{grid-template-columns:190px 1fr}header{padding:24px 24px 12px}#content{padding:5px 24px 20px}footer{padding:10px 24px}.brand{font-size:15px}.nav{padding:10px}.metric{font-size:45px}}
 
 .update-dot{height:8px;width:8px;border-radius:50%;background:var(--green);margin-left:auto}.release-notes{white-space:pre-wrap;max-height:180px;overflow:auto;overflow-wrap:anywhere}
+
+.row+.actions,.panel+.actions,.section p+.actions{margin-top:14px}

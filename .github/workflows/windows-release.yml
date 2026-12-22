@@ -2,6 +2,7 @@ name: Windows release
 on:
   push:
     branches: [main]
+    paths-ignore: ['ios/**', 'docs/**', 'tools/**']
 permissions:
   contents: write
 concurrency:
@@ -29,8 +30,14 @@ jobs:
       - name: Build desktop executable
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --windowed --onedir --name PhotoBridge --icon assets/PhotoBridge.ico --add-data "assets;assets" --add-data "ui;ui" --add-data "release_config.json;." --add-data "apply_update.ps1;." --collect-all webview --hidden-import pystray._win32 app.py
+          python -m PyInstaller --noconfirm --clean --windowed --onedir --name PhotoBridge --icon assets/PhotoBridge.ico --add-data "assets;assets" --add-data "ui;ui" --add-data "release_config.json;." --add-data "apply_update.ps1;." --collect-all webview --collect-all pillow_heif --collect-submodules zeroconf --hidden-import pystray._win32 app.py
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Self-test the packaged app
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath 'dist\PhotoBridge\PhotoBridge.exe' -ArgumentList '--self-test' -PassThru -Wait
+          Get-Content (Join-Path $env:TEMP 'PhotoBridge-self-test.log') -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw 'Packaged app self-test failed' }
       - name: Install NSIS and build installer
         shell: pwsh
         run: |
@@ -74,6 +81,6 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: PhotoBridge Windows build-${{ github.run_number }}
           make_latest: true
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
           fail_on_unmatched_files: true
           files: PhotoBridge-Windows-Setup-build-${{ github.run_number }}.exe

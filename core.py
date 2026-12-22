@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -20,6 +21,14 @@ VIDEO = {".mov",".mp4",".m4v",".avi",".mkv",".3gp",".mts",".m2ts",".mpeg",".mpg"
 CHUNK = 4 * 1024 * 1024
 UPLOADS = "PhotoBridge-Uploads"
 CONTROL = "PhotoBridge-Control"
+PARTS = ".photobridge-incoming"
+SCHEMA = 2
+GOOGLE_PHOTO_LIMIT = 200 * 1024 * 1024
+GOOGLE_VIDEO_LIMIT = 10 * 1024 ** 3
+SHA_RE = re.compile(r"^[a-f0-9]{64}$")
+RESERVED = {"con","prn","aux","nul",*(f"com{i}" for i in range(1,10)),*(f"lpt{i}" for i in range(1,10))}
+MISMATCH_AFTER = 60
+COUNTS = ("added","duplicate","repaired","waiting","mismatch","skipped","errors")
 UPLOAD_ID = re.compile(r"^([a-f0-9]{64})(?:-[a-zA-Z0-9-]{1,64})?$")
 
 def stamp():
@@ -42,6 +51,45 @@ def signature(p):
     s=p.stat()
     return s.st_size,s.st_mtime_ns
 
+def safe_name(name):
+    """Original filename, changed only where Windows cannot store it."""
+    name=re.sub(r'[<>:"/\\|?*\x00-\x1f]',"_",str(name)).strip()
+    p=Path(name);ext=p.suffix[:16].rstrip(" .");stem=(name[:-len(p.suffix)] if p.suffix else name).rstrip(" .").lstrip(".")[:120].rstrip(" .") or "media"
+    if stem.split(".")[0].casefold() in RESERVED:stem="_"+stem
+    return stem,ext
+
+def video_date(p):
+    """Capture date from QuickTime/MP4 metadata, without reading the video itself."""
+    with open(p,"rb") as f:
+        end=os.fstat(f.fileno()).st_size;pos=0
+        while pos+8<=end:
+            f.seek(pos);head=f.read(16)
+            if len(head)<8:return None
+            size=int.from_bytes(head[:4],"big");kind=head[4:8];skip=8
+            if size==1:size=int.from_bytes(head[8:16],"big");skip=16
+            elif size==0:size=end-pos
+            if size<skip:return None
+            if kind==b"moov":
+                f.seek(pos+skip);moov=f.read(min(size-skip,64*1024*1024))
+                # Apple writes the local capture time with its UTC offset.
+                m=re.search(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[+-]\d\d:?\d\d",moov)
+                if m:return dt.datetime.strptime(m[1].decode(),"%Y-%m-%dT%H:%M:%S")
+                i=moov.find(b"mvhd")
+                if i<0:return None
+                wide=moov[i+4:i+5]==b"\x01";raw=moov[i+8:i+(16 if wide else 12)]
+                seconds=int.from_bytes(raw,"big")-2082844800
+                if not 0<seconds<4102444800:return None
+                return dt.datetime.fromtimestamp(seconds)
+            pos+=size
+    return None
+
+def heif_support():
+    try:
+        import pillow_heif
+        pillow_heif.register_heif_opener();return True
+    except Exception:return False
+HEIF=heif_support()
+
 def media_type(p):
     ext=p.suffix.lower()
     return "Sidecar" if ext in SIDECARS else "Video" if ext in VIDEO else "Photo"
@@ -57,6 +105,11 @@ def file_date(p):
                 val=sub.get(36867) or ex.get(36867) or ex.get(306)
                 if val:
                     return dt.datetime.strptime(str(val)[:19],"%Y:%m:%d %H:%M:%S"),"EXIF"
+        except Exception: pass
+    elif media_type(p)=="Video":
+        try:
+            found=video_date(p)
+            if found:return found,"Video metadata"
         except Exception: pass
     return dt.datetime.fromtimestamp(p.stat().st_mtime),"File modified time"
 
@@ -77,6 +130,11 @@ class Engine:
     def __init__(self,db_path):
         self.db_path=Path(db_path)
         self.db_path.parent.mkdir(parents=True,exist_ok=True)
+        self.write_lock=threading.RLock()
+        self._errors={};self._bad={};self._index_last=None
+        if self.db_path.exists() and self.db_path.stat().st_size:
+            with self.db() as c:old=c.execute("PRAGMA user_version").fetchone()[0]
+            if old<SCHEMA:self.backup(f"before-schema-{SCHEMA}")
         with self.db() as c:
             c.executescript("""
             PRAGMA journal_mode=WAL;
@@ -92,9 +150,14 @@ class Engine:
             CREATE TABLE IF NOT EXISTS events(
               id INTEGER PRIMARY KEY, time TEXT NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS index_checks(sha TEXT PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, ctime INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS phone_items(
+              device_id TEXT NOT NULL, asset_id TEXT NOT NULL, resource TEXT NOT NULL, sha TEXT NOT NULL,
+              name TEXT NOT NULL, received TEXT NOT NULL, PRIMARY KEY(device_id,asset_id,resource,sha));
+            CREATE INDEX IF NOT EXISTS phone_items_sha ON phone_items(sha);
             CREATE INDEX IF NOT EXISTS media_queue ON media(queue_state);
             CREATE INDEX IF NOT EXISTS media_date_idx ON media(media_date);
             """)
+            if c.execute("PRAGMA user_version").fetchone()[0]<SCHEMA:c.execute(f"PRAGMA user_version={SCHEMA}")
         self.observed={}
         self._pending_uploads={}
     @contextmanager
@@ -110,12 +173,31 @@ class Engine:
             c.execute("INSERT INTO events(time,level,message) VALUES(?,?,?)",(stamp(),level,msg))
         else:
             with self.db() as connection: self.log(msg,level,connection)
+    def log_once(self,key,msg,level="Error"):
+        """Log a repeating problem when it first appears or changes, not on every scan."""
+        if self._errors.get(key)!=msg:
+            self._errors[key]=msg;self.log(msg,level)
+    def backup(self,label=None,keep=14):
+        """Consistent copy of the tracking database. Dated copies rotate; labelled ones are kept."""
+        folder=self.db_path.parent/"backups";folder.mkdir(exist_ok=True)
+        dest=folder/f"library-{label or dt.date.today().isoformat()}.sqlite3"
+        if dest.exists() and label is None:return dest
+        temp=dest.with_suffix(".part");temp.unlink(missing_ok=True)
+        src=sqlite3.connect(self.db_path,timeout=20);dst=sqlite3.connect(temp)
+        try:
+            src.backup(dst)
+            if dst.execute("PRAGMA quick_check").fetchone()[0]!="ok":raise IOError("Database backup failed its check.")
+        finally:dst.close();src.close()
+        os.replace(temp,dest)
+        dated=sorted(p for p in folder.glob("library-*.sqlite3") if re.fullmatch(r"library-\d{4}-\d\d-\d\d\.sqlite3",p.name))
+        for old in dated[:-keep]:old.unlink(missing_ok=True)
+        return dest
     def scan(self,source,library,origin="Resilio",hold=False,settle=30,progress=lambda *_:None,stop=lambda:False):
         root,master=canonical(source),canonical(library)
         if not root.is_dir(): raise ValueError("Source folder is not available.")
         if overlap(root,master): raise ValueError("Source and master library must be separate (not nested).")
         master.mkdir(parents=True,exist_ok=True)
-        count={"added":0,"duplicate":0,"waiting":0,"skipped":0,"errors":0}
+        count=dict.fromkeys(COUNTS,0)
         seen=set()
         for p in candidate_files(root):
             if stop(): break
@@ -141,11 +223,11 @@ class Engine:
             except InterruptedError: break
             except Exception as e:
                 count["errors"]+=1
-                self.log(f"{p.name}: {e}","Error")
+                self.log_once(key,f"{p.name}: {e}")
         for key in list(self.observed):
             if key not in seen and self._beneath(key,root): self.observed.pop(key,None)
-        if count["added"] or count["duplicate"] or count["errors"]:
-            self.log(f"{origin} scan: {count['added']} archived, {count['duplicate']} duplicates, {count['errors']} errors.")
+        if count["added"] or count["duplicate"] or count["repaired"]:
+            self.log(f"{origin} scan: {count['added']} archived, {count['duplicate']} duplicates, {count['repaired']} repaired, {count['errors']} errors.")
         return count
     @staticmethod
     def _beneath(p,root):
@@ -155,26 +237,13 @@ class Engine:
         digest=hash_file(p)
         if stop(): raise InterruptedError()
         if signature(p)!=sig or expected is not None and digest!=expected: return "waiting"
-        with self.db() as c:
-            existing=c.execute("SELECT * FROM media WHERE sha=?",(digest,)).fetchone()
-            if existing:
-                # A missing or modified master is never silently treated as healthy.
-                old=Path(existing["path"])
-                valid=old.is_file() and old.stat().st_size==sig[0] and hash_file(old)==digest
-                if not valid:
-                    c.execute("UPDATE media SET integrity='error',checked=? WHERE sha=?",(stamp(),digest))
-                    self.log(f"Master copy needs attention: {existing['name']}","Error",c)
-                    return "errors"
-                if signature(p)!=sig: return "waiting"
-                c.execute("INSERT OR REPLACE INTO sources VALUES(?,?,?,?,1)",(str(p),*sig,digest))
-                return "duplicate"
+        with self.db() as c:existing=c.execute("SELECT * FROM media WHERE sha=?",(digest,)).fetchone()
+        if existing and self._healthy(existing,digest):
+            if signature(p)!=sig: return "waiting"
+            self._record_source(p,sig,digest,1)
+            return "duplicate"
         date,date_source=file_date(p)
-        folder=master/str(date.year)/f"{date.month:02d}"
-        folder.mkdir(parents=True,exist_ok=True)
-        if not canonical(folder).is_relative_to(master):
-            raise ValueError("Destination resolves outside master library.")
-        stem=re.sub(r'[<>:"/\\|?*\x00-\x1f]',"_",p.stem).rstrip(" .")[:80] or "media"
-        dest=folder/f"{stem}__{digest}{p.suffix.lower()}"
+        folder=self._folder(master,date)
         stage=folder/f".photobridge-{uuid.uuid4().hex}.part"
         try:
             h=hashlib.sha256()
@@ -189,31 +258,156 @@ class Engine:
             if stage.stat().st_size!=sig[0] or hash_file(stage)!=digest:
                 raise IOError("Staged copy failed verification.")
             shutil.copystat(p,stage)
+            result=self._commit(stage,folder,p.name,digest,sig[0],date,date_source,origin,hold)
+            self._record_source(p,sig,digest,0)
+            return result
+        finally:
+            # Only remove our own temporary file; never touch incoming or archived files.
+            try: stage.unlink(missing_ok=True)
+            except OSError: pass
+    def _record_source(self,p,sig,digest,duplicate):
+        with self.db() as c:c.execute("INSERT OR REPLACE INTO sources VALUES(?,?,?,?,?)",(str(p),*sig,digest,duplicate))
+    @staticmethod
+    def _healthy(row,digest):
+        old=Path(row["path"])
+        try:return row["integrity"]=="verified" and old.is_file() and old.stat().st_size==row["size"] and hash_file(old)==digest
+        except OSError:return False
+    @staticmethod
+    def _folder(master,date):
+        folder=master/str(date.year)/f"{date.month:02d}"
+        folder.mkdir(parents=True,exist_ok=True)
+        if not canonical(folder).is_relative_to(canonical(master)):raise ValueError("Destination resolves outside master library.")
+        return folder
+    @staticmethod
+    def _place(stage,folder,stem,ext,digest,size):
+        """Publish under the original name; add (2), (3)... only when a different file has it."""
+        for n in range(1,100000):
+            dest=folder/(f"{stem}{ext}" if n==1 else f"{stem} ({n}){ext}")
             if dest.exists():
-                if not dest.is_file() or hash_file(dest)!=digest: raise IOError("Destination collision; nothing overwritten.")
-            else:
-                # Link atomically without ever overwriting an existing original.
-                # FAT/exFAT do not support hard links; exclusive-create fallback.
-                try: os.link(stage,dest)
-                except FileExistsError: raise IOError("Destination collision; nothing overwritten.")
-                except OSError:
-                    # On Windows rename is atomic and refuses existing paths.
-                    if os.name=="nt": os.rename(stage,dest)
-                    else: raise
+                if dest.is_file() and dest.stat().st_size==size and hash_file(dest)==digest:return dest
+                continue
+            # Link atomically without ever overwriting an existing original.
+            try: os.link(stage,dest)
+            except FileExistsError: continue
+            except OSError:
+                # FAT/exFAT have no hard links. On Windows rename is atomic and refuses existing paths.
+                if os.name!="nt": raise
+                try: os.rename(stage,dest)
+                except FileExistsError: continue
+            return dest
+        raise IOError("Too many files share this name.")
+    def _commit(self,stage,folder,name,digest,size,date,date_source,origin,hold,partner=None):
+        """Move a verified staged file into the library and record it. Also repairs a damaged copy."""
+        with self.write_lock:
+            with self.db() as c:row=c.execute("SELECT * FROM media WHERE sha=?",(digest,)).fetchone()
+            if row and self._healthy(row,digest):return "duplicate"
+            stem,ext=safe_name(name)
+            if partner and Path(partner).parent.is_dir():folder,stem=Path(partner).parent,Path(partner).stem
+            if row:
+                old=Path(row["path"])
+                if old.is_file():
+                    if old.stat().st_size==size and hash_file(old)==digest:
+                        self._mark(digest,old,"verified");return "repaired"
+                    aside=old.with_name(f"{old.name}.damaged-{int(time.time())}");os.rename(old,aside)
+                    self.log(f"Damaged copy kept as {aside.name}","Warning")
+                if old.parent.is_dir():folder,stem,ext=old.parent,old.stem,old.suffix
+            dest=self._place(stage,folder,stem,ext,digest,size)
             if hash_file(dest)!=digest: raise IOError("Published copy failed verification.")
-            kind=media_type(p)
+            if row:
+                self._mark(digest,dest,"verified");self.log(f"Archive copy repaired: {row['name']}")
+                return "repaired"
+            kind=media_type(dest)
             state="local_only" if kind=="Sidecar" else "held" if hold else "queued"
+            if state=="queued" and size>(GOOGLE_VIDEO_LIMIT if kind=="Video" else GOOGLE_PHOTO_LIMIT):
+                state="held";self.log(f"Kept on this PC only: {name} is larger than Google Photos accepts.","Warning")
             with self.db() as c:
                 c.execute("INSERT INTO media VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (digest,p.name,str(dest),sig[0],kind,date.isoformat(),date_source,stamp(),origin,"verified",stamp(),state,"unverified"))
-                c.execute("INSERT OR REPLACE INTO sources VALUES(?,?,?,?,0)",(str(p),*sig,digest))
+                    (digest,name,str(dest),size,kind,date.isoformat(),date_source,stamp(),origin,"verified",stamp(),state,"unverified"))
                 st=dest.stat()
                 c.execute("INSERT OR REPLACE INTO index_checks VALUES(?,?,?,?,?)",(digest,str(dest),st.st_size,st.st_mtime_ns,st.st_ctime_ns))
             return "added"
-        finally:
-            # Only remove our own temporary file; never touch Resilio or archived files.
-            try: stage.unlink(missing_ok=True)
-            except OSError: pass
+    def _mark(self,digest,path,state):
+        with self.db() as c:
+            c.execute("UPDATE media SET integrity=?,path=?,checked=? WHERE sha=?",(state,str(path),stamp(),digest))
+            c.execute("DELETE FROM index_checks WHERE sha=?",(digest,))
+        self._bad.pop(digest,None)
+    def recheck_errors(self,stop=lambda:False):
+        """A drive hiccup must not leave a healthy file marked as broken."""
+        with self.db() as c:rows=[dict(x) for x in c.execute("SELECT * FROM media WHERE integrity!='verified'")]
+        fixed=0
+        for x in rows:
+            if stop():break
+            p=Path(x["path"])
+            try:
+                sig=signature(p)
+                if sig[0]!=x["size"] or self._bad.get(x["sha"])==sig:continue
+                if hash_file(p)==x["sha"]:
+                    self._mark(x["sha"],p,"verified");fixed+=1;self.log("Archive copy is healthy again: "+x["name"])
+                else:self._bad[x["sha"]]=sig
+            except OSError:continue
+        return fixed
+    # --- Uploads from the PhotoBridge iPhone app -------------------------------------------
+    def part_path(self,library,sha):
+        master=canonical(library)
+        if not SHA_RE.fullmatch(sha):raise ValueError("Invalid identifier")
+        if not master.is_dir():raise FileNotFoundError("Master library is not available on the PC.")
+        folder=master/PARTS
+        if folder.is_symlink() or folder.exists() and is_reparse(folder):raise ValueError("Unsafe upload folder.")
+        folder.mkdir(exist_ok=True)
+        return folder/(sha+".part")
+    def clean_parts(self,library,days=14):
+        folder=canonical(library)/PARTS
+        if not folder.is_dir() or is_reparse(folder):return
+        for p in folder.iterdir():
+            if SHA_RE.fullmatch(p.stem) and p.is_file() and time.time()-p.stat().st_mtime>days*86400:p.unlink(missing_ok=True)
+    def lookup(self,shas):
+        """State the phone may rely on: only a present, verified archive copy counts as stored."""
+        result={}
+        with self.db() as c:
+            for sha in shas:
+                x=c.execute("SELECT path,size,integrity,queue_state,cloud_state FROM media WHERE sha=?",(sha,)).fetchone()
+                if not x:result[sha]="missing";continue
+                try:present=x["integrity"]=="verified" and Path(x["path"]).stat().st_size==x["size"]
+                except OSError:present=False
+                result[sha]="missing" if not present else "confirmed" if x["cloud_state"]=="user_confirmed" else "on_pixel" if x["queue_state"]=="delivered" else "archived"
+        return result
+    def record_phone_item(self,device,meta):
+        with self.db() as c:
+            c.execute("INSERT OR IGNORE INTO phone_items VALUES(?,?,?,?,?,?)",(device,meta["asset_id"],meta["resource"],meta["sha"],meta["name"],stamp()))
+    def finish_upload(self,library,device,meta):
+        part=self.part_path(library,meta["sha"]);sha=meta["sha"]
+        if part.stat().st_size!=meta["size"]:raise ValueError("Upload is incomplete")
+        if hash_file(part)!=sha:
+            part.unlink(missing_ok=True)
+            self.log(f"Rejected {meta['name']} from the iPhone: received data does not match its hash. It will be sent again.","Error")
+            return "mismatch"
+        # The date readers go by extension, so read through a correctly named link.
+        probe=part.with_name(sha+safe_name(meta["name"])[1].lower())
+        try:
+            os.rename(part,probe)
+            date,source=file_date(probe)
+            if source=="File modified time" and meta.get("captured"):date,source=meta["captured"],"iPhone"
+            try:t=(meta.get("captured") or date).timestamp();os.utime(probe,(t,t))
+            except (OSError,OverflowError,ValueError):pass
+            partner=None
+            if meta["resource"] in ("photo","pairedVideo"):
+                other="pairedVideo" if meta["resource"]=="photo" else "photo"
+                with self.db() as c:
+                    row=c.execute("SELECT m.path FROM phone_items i JOIN media m ON m.sha=i.sha WHERE i.device_id=? AND i.asset_id=? AND i.resource=? ORDER BY i.received DESC",(device,meta["asset_id"],other)).fetchone()
+                partner=row["path"] if row else None
+            # The video half of a Live Photo stays on the PC: alone, Google Photos would show it as a stray clip.
+            result=self._commit(probe,self._folder(canonical(library),date),meta["name"],sha,meta["size"],date,source,"iPhone",meta["resource"] in ("pairedVideo","fullSizePairedVideo"),partner)
+        except BaseException:
+            if probe.exists() and not part.exists():os.rename(probe,part)
+            raise
+        probe.unlink(missing_ok=True)
+        self.record_phone_item(device,meta)
+        if result=="added":self.log(f"Received from iPhone: {meta['name']}")
+        return result
+    def phone_stats(self,device):
+        with self.db() as c:
+            r=c.execute("SELECT COUNT(*) n,COUNT(DISTINCT sha) files,COUNT(DISTINCT asset_id) assets,MAX(received) last FROM phone_items WHERE device_id=?",(device,)).fetchone()
+        return {"files":r["files"],"assets":r["assets"],"duplicates":r["n"]-r["files"],"last":r["last"]}
     def shortcut_dirs(self, source):
         root=canonical(source)
         if not root.is_dir(): raise ValueError("Incoming folder unavailable.")
@@ -230,7 +424,7 @@ class Engine:
         master=canonical(library)
         if overlap(uploads,master):raise ValueError("Master and incoming folders must be separate.")
         master.mkdir(parents=True,exist_ok=True)
-        count={k:0 for k in ("added","duplicate","waiting","skipped","errors")}
+        count=dict.fromkeys(COUNTS,0)
         seen=set()
         for folder in sorted(uploads.iterdir()):
             if stop():break
@@ -243,7 +437,14 @@ class Engine:
                 try:
                     sig=signature(p)
                     key=str(p);seen.add(key)
-                    if self._pending_uploads.get(key)==sig:count["waiting"]+=1;continue
+                    held=self._pending_uploads.get(key)
+                    if held and held[0]==sig:
+                        # Unchanged for a minute: not a transfer in progress, the hash really is wrong.
+                        if time.monotonic()-held[1]<MISMATCH_AFTER:count["waiting"]+=1
+                        else:
+                            count["mismatch"]+=1
+                            if key not in self._errors:self.log_once(key,f"Not archived: {p.name} does not match the hash its sender gave (expected {expected[:12]}, received {hash_file(p)[:12]}). The file is still in {folder}.")
+                        continue
                     if not sig[0]:count["waiting"]+=1;continue
                     with self.db() as c:
                         prior=c.execute("SELECT s.sha,s.size,s.mtime,m.integrity FROM sources s JOIN media m ON s.sha=m.sha WHERE s.path=?",(str(p),)).fetchone()
@@ -252,14 +453,14 @@ class Engine:
                     progress("Checking iPhone upload: "+p.name)
                     result=self.ingest(p,master,"Shortcuts",False,sig,stop,expected)
                     count[result]+=1
-                    if result=="waiting":self._pending_uploads[key]=sig
+                    if result=="waiting":self._pending_uploads[key]=(sig,time.monotonic())
                     else:self._pending_uploads.pop(key,None)
                 except InterruptedError:return count
                 except Exception as e:
-                    count["errors"]+=1;self.log(f"Shortcuts {p.name}: {e}","Error")
+                    count["errors"]+=1;self.log_once(str(p),f"Shortcuts {p.name}: {e}")
         for key in list(self._pending_uploads):
             if key not in seen:self._pending_uploads.pop(key,None)
-        if count["added"] or count["duplicate"] or count["errors"]:self.log(f"Shortcuts: {count['added']} archived, {count['duplicate']} duplicates, {count['errors']} errors.")
+        if count["added"] or count["duplicate"] or count["repaired"]:self.log(f"Shortcuts: {count['added']} archived, {count['duplicate']} duplicates, {count['repaired']} repaired, {count['errors']} errors.")
         return count
     def export_index(self,source,progress=lambda *_:None,stop=lambda:False):
         _,control=self.shortcut_dirs(source)
@@ -292,13 +493,15 @@ class Engine:
         data={"schema":1,"hashes":list(files),"files":files}
         dst=control/"backup-index.json"
         if dst.is_symlink() or (dst.exists() and is_reparse(dst)):raise ValueError("Unsafe backup-index file.")
-        # Always republish on a scheduled scan, keeping the heartbeat current.
+        # Replacing the file every scan can break a phone that is reading it: publish changes, plus a heartbeat.
+        last=(str(dst),hash(tuple(files)))
+        if dst.exists() and self._index_last and self._index_last[0]==last and time.monotonic()-self._index_last[1]<600:return len(files)
         data["generated_at"]=stamp()
         temp=control/(".index-"+uuid.uuid4().hex+".part")
         try:
             with temp.open("x",encoding="utf-8") as f:
                 json.dump(data,f,ensure_ascii=False,separators=(",",":"));f.flush();os.fsync(f.fileno())
-            os.replace(temp,dst)
+            os.replace(temp,dst);self._index_last=(last,time.monotonic())
         finally:temp.unlink(missing_ok=True)
         return len(files)
     def stats(self):
@@ -314,7 +517,7 @@ class Engine:
                 coalesce(sum(CASE WHEN cloud_state='user_confirmed' THEN size ELSE 0 END),0) confirmed
                 FROM media""").fetchone())
             a["duplicates"]=c.execute("SELECT count(*) FROM sources WHERE duplicate=1").fetchone()[0]
-            a["last_received"]=c.execute("SELECT max(added) FROM media WHERE source IN ('Resilio','Shortcuts')").fetchone()[0]
+            a["last_received"]=c.execute("SELECT max(added) FROM media WHERE source IN ('Resilio','Shortcuts','iPhone')").fetchone()[0]
             return a
     def list_media(self,query="",state=None,limit=500,offset=0):
         sql="SELECT * FROM media WHERE name LIKE ?"

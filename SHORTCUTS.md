@@ -1,3 +1,5 @@
+> The PhotoBridge iPhone app replaces this route from version 0.6. It still works, but is no longer developed.
+
 # PhotoBridge 0.4 — Apple Shortcuts incremental backup pilot
 No Android update needed. Install Windows 0.4 over 0.3 after exiting the tray app. Existing settings/library/database remain in place.
 

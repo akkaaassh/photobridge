@@ -16,7 +16,7 @@ ASSETS=ROOT/"assets"
 RELEASE=json.loads((ROOT/"release_config.json").read_text(encoding="utf-8"))
 BUILD=int(RELEASE.get("build",0))
 CONFIG=APP/"settings.json"
-DEFAULT={"source":"","library":"","theme":"System","monitor":True,"shortcuts":False,"startup":False,"repository":RELEASE.get("repository","")}
+DEFAULT={"source":"","library":"","theme":"System","monitor":True,"shortcuts":False,"startup":False,"awake":False,"repository":RELEASE.get("repository","")}
 def load_config():
     try:
         data={**DEFAULT,**json.loads(CONFIG.read_text(encoding="utf-8"))}
@@ -61,7 +61,7 @@ def startup(enabled):
             except FileNotFoundError:pass
 class Bridge:
     def __init__(self):
-        self._config=load_config();self._engine=Engine(APP/"library.sqlite3");self._gateway=Gateway(self._engine,APP/"gateway")
+        self._config=load_config();self._engine=Engine(APP/"library.sqlite3");self._gateway=Gateway(self._engine,APP/"gateway",lambda:self._config["library"])
         self._stop=threading.Event();self._commands=queue.Queue();self._lock=threading.RLock()
         self._busy=False;self._updating=False;self._status="Ready";self._window=None;self._tray=None;self._exit_requested=False
         self._index_status={"count":0,"updated":None,"error":""};self._candidate=None;self._update_status="";self._update_progress=0;self._checking=False;self._worker_thread=threading.Thread(target=self._worker,daemon=True)
@@ -82,12 +82,13 @@ class Bridge:
     def gateway_stop(self):
         self._gateway.stop()
         self._config["gateway_enabled"]=False;save_config(self._config)
-    def gateway_pair(self):
+    def gateway_pair(self,role="pixel"):
         import qrcode
-        code=self._gateway.pair_code()
+        if role=="iphone" and not self._config["library"]:raise ValueError("Choose a master library in Settings first.")
+        code=self._gateway.pair_code(role)
         img=qrcode.make(code).convert("RGB");stream=io.BytesIO();img.save(stream,format="PNG")
         return {"code":code,"qr":"data:image/png;base64,"+base64.b64encode(stream.getvalue()).decode()}
-    def gateway_revoke(self):self._gateway.revoke()
+    def gateway_revoke(self,device=None):self._gateway.revoke(device)
     def choose_folder(self):
         import webview
         folder=getattr(getattr(webview,"FileDialog",None),"FOLDER",None)
@@ -106,7 +107,7 @@ class Bridge:
         if key=="repository" and (self._updating or self._checking):raise ValueError("Wait for the update to finish before changing the repository.")
         if key=="theme":
             if value not in ("System","Light","Dark"):raise ValueError("Invalid appearance.")
-        elif key in ("monitor","startup","shortcuts"):
+        elif key in ("monitor","startup","shortcuts","awake"):
             if not isinstance(value,bool):raise ValueError("Invalid value.")
             if key=="startup":startup(value)
             if key=="shortcuts" and value and (not self._config["source"] or not self._config["library"]):raise ValueError("Choose separate incoming and master folders first.")
@@ -196,6 +197,7 @@ class Bridge:
             def progress(n,total):
                 self._update_progress=n/total;self._update_status=f"Downloading installer · {n*100//total}%"
             stage,installer=updater.download(latest,repo,progress)
+            self._engine.backup(f"before-build-{latest['build']}")
             self._update_status="Installer verified. Closing PhotoBridge for update…"
             updater.launch_install(stage,installer,ROOT/"apply_update.ps1",latest["build"],latest["digest"])
             timer=threading.Timer(0.8,self._quit);timer.daemon=True;timer.start()
@@ -204,8 +206,26 @@ class Bridge:
             if stage:shutil.rmtree(stage,ignore_errors=True)
             self._updating=False;self._update_status="Update failed: "+str(e);self._update_progress=0
             raise
+    def _watch(self):
+        """Keeps the server reachable and, if asked, the PC awake. Separate from long scans."""
+        awake=False
+        while not self._stop.wait(15):
+            enabled=self._config.get("gateway_enabled") and self._config.get("gateway_host")
+            if enabled and not self._updating:
+                try:self._gateway.watch(self._config["gateway_host"])
+                except Exception as exc:self._engine.log_once("gateway","Server could not start: "+str(exc))
+            want=bool(enabled and self._config.get("awake"))
+            if os.name=="nt" and want!=awake:
+                import ctypes
+                # ES_CONTINUOUS, plus ES_SYSTEM_REQUIRED while wanted. The screen may still turn off.
+                ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(0x80000001 if want else 0x80000000))
+            awake=want
+    def _maintain(self):
+        self._engine.backup()
+        if self._config["library"] and Path(self._config["library"]).is_dir():
+            self._engine.recheck_errors(self._stop.is_set);self._engine.clean_parts(self._config["library"])
     def _worker(self):
-        due=0
+        due=0;maintain=0
         while not self._stop.is_set():
             try:task,args=self._commands.get(timeout=1)
             except queue.Empty:
@@ -213,6 +233,10 @@ class Bridge:
                     cfg=dict(self._config)
                     if self._busy or self._updating or time.monotonic()<due or not cfg["monitor"] or not cfg["source"] or not cfg["library"]:continue
                     due=time.monotonic()+15
+                    if time.monotonic()>=maintain:
+                        maintain=time.monotonic()+600
+                        try:self._maintain()
+                        except Exception as exc:self._engine.log_once("maintain","Maintenance: "+str(exc),"Warning")
                     if not Path(cfg["source"]).is_dir() or not Path(cfg["library"]).is_dir():
                         self._status="Waiting for backup folders";continue
                     self._busy=True;task,args="auto",(cfg["source"],cfg["library"])
@@ -227,7 +251,7 @@ class Bridge:
                     if task!="import" and self._config["shortcuts"]:
                         managed=self._engine.scan_shortcuts(src,lib,progress,self._stop.is_set)
                         for k in result:result[k]+=managed[k]
-                    self._status=f"{result['added']} new · {result['duplicate']} duplicates · {result['waiting']} waiting · {result['errors']} errors"
+                    self._status=f"{result['added']} new · {result['duplicate']} duplicates · {result['waiting']} waiting · {result['errors']} errors"+(f" · {result['mismatch']} not matching, see Activity" if result['mismatch'] else "")+(f" · {result['repaired']} repaired" if result['repaired'] else "")
                 if self._config["shortcuts"] and self._config["source"] and not self._stop.is_set():
                     try:
                         n=self._engine.export_index(self._config["source"],progress,self._stop.is_set)
@@ -266,11 +290,34 @@ class Bridge:
         self._worker_thread.start();self._start_tray()
         timer=threading.Timer(20,self._auto_update_check);timer.daemon=True;timer.start()
         if self._config.get("gateway_enabled") and self._config.get("gateway_host"):
-            try:self._gateway.start(self._config["gateway_host"])
-            except Exception as exc:self._engine.log("Gateway could not start: "+str(exc),"Error")
+            try:self._gateway.watch(self._config["gateway_host"])
+            except Exception as exc:self._engine.log_once("gateway","Server could not start: "+str(exc))
+        threading.Thread(target=self._watch,daemon=True,name="PhotoBridge watch").start()
         if "--minimized" in sys.argv and self._tray:self._window.hide()
 
+def self_test():
+    """Run by the release build on the packaged app, so a broken bundle is never published."""
+    import tempfile,webview,qrcode,zeroconf,pillow_heif
+    from PIL import Image
+    from core import file_date,HEIF
+    if not HEIF:raise RuntimeError("HEIC support missing")
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        d=Path(d);im=Image.new("RGB",(320,320),"green");ex=Image.Exif();ex[306]="2020:02:03 04:05:06"
+        pillow_heif.from_pillow(im).save(d/"a.heic",exif=ex.tobytes())
+        if file_date(d/"a.heic")[0].year!=2020:raise RuntimeError("HEIC date failed")
+        (d/"in").mkdir();(d/"in"/"IMG_1.HEIC").write_bytes((d/"a.heic").read_bytes())
+        e=Engine(d/"t.sqlite3");e.scan(d/"in",d/"lib",settle=0)
+        if not (d/"lib"/"2020"/"02"/"IMG_1.HEIC").is_file():raise RuntimeError("Archive failed")
+        g=Gateway(e,d/"id",lambda:str(d/"lib"));g.start("127.0.0.1",0,test=True);g.pair_code("iphone");g.stop();e.backup()
+    render_html(ROOT)
+
 def main():
+    if "--self-test" in sys.argv:
+        try:self_test()
+        except BaseException as exc:
+            import traceback
+            (Path(os.getenv("TEMP","/tmp"))/"PhotoBridge-self-test.log").write_text(traceback.format_exc(),encoding="utf-8");sys.exit(1)
+        sys.exit(0)
     import webview
     mutex=None
     if os.name=="nt":
