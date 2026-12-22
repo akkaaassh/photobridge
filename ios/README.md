@@ -58,11 +58,10 @@ The app also contains a "Sync photos" action, but it did not appear in Shortcuts
 - A second sync sent nothing.
 - Main screen and Settings in light mode; main screen in Dark Mode; both at the largest text size.
 
-**Real Windows PC:** the owner reported that the tests with the iPhone SE worked. File hashes on the PC were not compared separately.
+**Real Windows PC:** the owner reported that the tests with the iPhone SE worked. The owner also closed the Windows app completely during an upload: sending paused, continued from the same place after the app was opened again, and finished. File hashes on the PC were not compared separately.
 
 ## What was not tested
 
-- Restarting the Windows app in the middle of an upload (only the test hub was killed).
 - Originals that are only in iCloud, limited photo access, and mobile data.
 - Two different photos with the same name, and RAW photos, on a device.
 - The PC changing its network address, and connecting through Tailscale.
