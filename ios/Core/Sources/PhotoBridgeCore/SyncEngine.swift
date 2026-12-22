@@ -25,6 +25,8 @@ public protocol PhotoSource: Sendable {
 public enum SyncEvent: Sendable {
     case message(String)
     case hub(HubStatus)
+    /// The PC stopped answering during an upload, or answers again.
+    case link(Bool)
     case sending(id: String, name: String, progress: Double)
     case changed(id: String, Store.AssetRow)
     /// Many marks may have changed; read the store again.
@@ -228,7 +230,7 @@ public struct SyncEngine: Sendable {
                 let (progress, feed) = AsyncStream.makeStream(of: Double.self, bufferingPolicy: .bufferingNewest(1))
                 async let shown: Void = { for await p in progress { await on(.sending(id: asset.id, name: resource.name, progress: p)) } }()
                 let result: Result<StoredState, any Error>
-                do { result = .success(try await uploader.send(item, file: file.url) { feed.yield($0) }) } catch { result = .failure(error) }
+                do { result = .success(try await uploader.send(item, file: file.url, link: { await on(.link($0)) }) { feed.yield($0) }) } catch { result = .failure(error) }
                 feed.finish()
                 await shown
                 let stored = try result.get()

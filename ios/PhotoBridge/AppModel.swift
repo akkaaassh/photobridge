@@ -22,6 +22,8 @@ final class AppModel {
     // Shown on Home
     private(set) var online = false
     private(set) var message = ""
+    /// The PC stopped answering in the middle of a sync.
+    private(set) var linkLost = false
     private(set) var syncing = false
     private(set) var stopping = false
     private(set) var current: (id: String, name: String, progress: Double)?
@@ -53,7 +55,7 @@ final class AppModel {
         if store == nil { message = "The app’s list could not be opened. Restart the iPhone and try again." }
         UIDevice.current.isBatteryMonitoringEnabled = true
         rebuildClient()
-        network.start { Task { @MainActor in await AppModel.shared.probe() } }
+        network.start { connected in Task { @MainActor in await AppModel.shared.networkChanged(connected) } }
         for name in [UIDevice.batteryStateDidChangeNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { AppModel.shared.updateIdleTimer() }
@@ -193,7 +195,7 @@ final class AppModel {
         // iOS grants a short time after the app leaves the screen. The next sync continues where this one ends.
         let background = UIApplication.shared.beginBackgroundTask(withName: "Sync") { work.cancel() }
         let end = await work.value
-        task = nil; syncing = false; stopping = false; current = nil
+        task = nil; syncing = false; stopping = false; current = nil; linkLost = false
         switch end {
         case .finished: lastSync = .now; message = ""; online = true
         case .stopped: message = stoppedByOwner ? "Stopped" : "Paused. It continues when the app is open."
@@ -214,6 +216,13 @@ final class AppModel {
         task?.cancel()
     }
     private func stopAndWait() async { stop(); if let task { _ = await task.value } }
+
+    private func networkChanged(_ connected: Bool) async {
+        // Coming back is confirmed by an answer from the PC, not by the network alone.
+        if connected, allowCellular || !network.onCellular { return await probe() }
+        online = false
+        if syncing { linkLost = true } else if pairing != nil, !needsNewPairing { message = HubError.unreachable("").localizedDescription }
+    }
 
     /// A light check that notices when the PC comes back.
     func probe() async {
@@ -237,8 +246,9 @@ final class AppModel {
     private func handle(_ event: SyncEvent) async {
         switch event {
         case .message(let text): message = text
+        case .link(let up): online = up; linkLost = !up
         case .hub(let status):
-            online = true
+            online = true; linkLost = false
             if var p = pairing, p.hub != status.hub { p.hub = status.hub; pairing = p; Keychain.pairing = p }
         case .sending(let id, let name, let progress): current = (id, name, progress)
         case .changed(let id, let row):

@@ -92,6 +92,13 @@ actor ScriptedHub: HubAPI {
     @Test func droppedConnectionReconnects() async throws {
         let r = try await run([Self.up(0), .failure(.unreachable("x")), Self.up(30), Self.done]); #expect(r.1 == ["begin", "put 0+100 last", "connect", "begin", "put 30+70 last"])
     }
+    @Test func reportsLostAndRestoredLink() async throws {
+        let url = temp(); try Data(count: 100).write(to: url); defer { try? FileManager.default.removeItem(at: url) }
+        let hub = ScriptedHub([Self.up(0), .failure(.unreachable("x")), Self.up(30), Self.done]), seen = Links()
+        let item = UploadItem(sha: print64, size: 100, name: "a.jpg", assetID: "a", resource: .photo, capturedAt: nil)
+        _ = try await Uploader(hub: hub, reconnectWaits: [0], sleep: { _ in }).send(item, file: url, link: { await seen.add($0) }) { _ in }
+        #expect(await seen.all == [true, false, true, true])
+    }
     @Test func givesUpWhenGone() async throws { #expect(try await run([]).0 == .failure(.unreachable("end"))) }
     @Test(arguments: [HubError.pairAgain, .libraryUnavailable("x"), .rejected("x"), .exportAgain, .wrongCertificate])
     func passedOn(_ e: HubError) async throws { #expect(try await run([Self.up(0), .failure(e)]).0 == .failure(e)) }
@@ -100,3 +107,5 @@ actor ScriptedHub: HubAPI {
     }
     @Test func unknownReplyIsNotATick() async throws { let r = try await run(Array(repeating: .success(.init(state: "ok", offset: 100)), count: 9)); #expect(throws: HubError.self) { try r.0.get() } }
 }
+
+actor Links { var all: [Bool] = []; func add(_ up: Bool) { all.append(up) } }

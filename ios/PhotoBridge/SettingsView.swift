@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 
 struct SettingsView: View {
@@ -25,6 +26,11 @@ struct SettingsView: View {
                 Section {
                     Toggle("Use Mobile Data", isOn: $model.allowCellular)
                 } footer: { Text("When off, files are sent and iCloud originals are downloaded over Wi-Fi only.") }
+                Section {
+                    ShortcutsLink().frame(maxWidth: .infinity)
+                } header: { Text("Shortcuts") } footer: {
+                    Text("Use “Sync photos” in a Shortcuts automation, for example when the iPhone starts charging.")
+                }
                 Section("Paired PC") {
                     LabeledContent("Name", value: model.pairing?.hub ?? "None")
                     LabeledContent("Status", value: model.online ? "Online" : "Offline")

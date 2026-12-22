@@ -92,7 +92,8 @@ private struct StatusCard: View {
                 .accessibilityValue(current.progress.formatted(.percent.precision(.fractionLength(0))))
             }
             VStack(alignment: .leading, spacing: 4) {
-                if !model.message.isEmpty { Text(model.message) }
+                if model.linkLost { Text("Connection lost. Sending continues when the PC is back.") }
+                else if !model.message.isEmpty { Text(model.message) }
                 if let last = model.lastSync {
                     Text("Last sync: \(last, format: .relative(presentation: .named))")
                 } else { Text("Last sync: never") }

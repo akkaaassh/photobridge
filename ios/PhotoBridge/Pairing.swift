@@ -92,18 +92,18 @@ enum Finder {
     }
 }
 
-/// Knows whether the phone is on mobile data and says when the network returns.
+/// Knows whether the phone is on mobile data and says when the network comes and goes.
 final class NetworkWatch: @unchecked Sendable {
     private let monitor = NWPathMonitor()
     private let lock = NSLock()
     private var cellular = false
     var onCellular: Bool { lock.withLock { cellular } }
-    func start(_ changed: @escaping @Sendable () -> Void) {
+    func start(_ changed: @escaping @Sendable (_ connected: Bool) -> Void) {
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
             let mobile = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)
             lock.withLock { self.cellular = mobile }
-            if path.status == .satisfied { changed() }
+            changed(path.status == .satisfied)
         }
         monitor.start(queue: .global())
     }

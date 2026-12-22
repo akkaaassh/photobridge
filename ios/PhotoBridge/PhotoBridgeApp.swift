@@ -14,6 +14,7 @@ struct PhotoBridgeApp: App {
                     if phase == .background { model.becameInactive() }
                 }
                 .task {
+                    PhotoBridgeShortcuts.updateAppShortcutParameters()
                     while !Task.isCancelled {
                         await model.probe()
                         try? await Task.sleep(for: .seconds(15))

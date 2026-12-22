@@ -15,7 +15,9 @@ public struct Uploader: Sendable {
 
     /// Throws `.exportAgain`, `.rejected` and `.server` for this file only; `.pairAgain`,
     /// `.libraryUnavailable`, `.unreachable` and `.wrongCertificate` stop the whole sync.
-    public func send(_ item: UploadItem, file: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> StoredState {
+    /// `link` hears `false` when the PC stops answering and `true` each time it answers.
+    public func send(_ item: UploadItem, file: URL, link: @Sendable (Bool) async -> Void = { _ in },
+                     progress: @escaping @Sendable (Double) -> Void) async throws -> StoredState {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         var offset: Int64?          // nil: ask the PC where to start
@@ -37,6 +39,7 @@ public struct Uploader: Sendable {
                 } else {
                     reply = try await hub.begin(item)
                 }
+                await link(true)
                 if let stored = reply.stored { progress(1); return stored }
                 guard reply.state == "upload", let next = reply.offset, (0...item.size).contains(next) else {
                     throw HubError.server("The PC sent an unexpected reply.")
@@ -56,6 +59,7 @@ public struct Uploader: Sendable {
                 case .server where strikes < 3:
                     strikes += 1; offset = nil; try await sleep(2)
                 case .unreachable:
+                    await link(false)
                     guard drops < reconnectWaits.count else { throw error }
                     try await sleep(reconnectWaits[drops])
                     drops += 1; offset = nil
