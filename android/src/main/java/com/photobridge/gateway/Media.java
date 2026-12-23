@@ -37,6 +37,8 @@ final class Media {
             x.sha=f.optString("sha");if(!x.sha.matches("[a-f0-9]{64}"))continue;
             x.key="pc:"+x.sha;x.name=f.optString("name");x.video="Video".equals(f.optString("kind"));x.live=f.optBoolean("live");x.edited=f.optBoolean("edited");
             try{String d=f.optString("media_date");x.when=iso.parse(d.length()>19?d.substring(0,19):d).getTime();}catch(Exception ignored){}
+            // Android guesses the time of photos without a time zone, so the PC's date is remembered for later.
+            if(x.when>0)edit.putLong("t:"+x.sha,x.when);
             if(x.live||x.edited)edit.putString(x.sha,(x.live?"l":"")+(x.edited?"e":""));
             keep.add(x.sha+".jpg");list.add(x);
         }
@@ -58,7 +60,7 @@ final class Media {
                     String name=c.getString(1),sha=names.get(name);if(sha==null)continue;
                     Item x=new Item();x.id=c.getLong(0);x.uri=ContentUris.withAppendedId(from,x.id);x.key=x.uri.toString();x.sha=sha;x.saved=true;x.video=kind==1;
                     x.name=name.replaceFirst("__[a-f0-9]{16}(?=\\.|$)","");x.when=c.isNull(2)||c.getLong(2)==0?c.getLong(3)*1000:c.getLong(2);
-                    String d=details.getString(sha,"");x.live=d.contains("l");x.edited=d.contains("e");list.add(x);
+                    x.when=details.getLong("t:"+sha,x.when);String d=details.getString(sha,"");x.live=d.contains("l");x.edited=d.contains("e");list.add(x);
                 }
             }catch(SecurityException noPermissionYet){}
         }
@@ -67,13 +69,18 @@ final class Media {
 
     void show(Item x,ImageView view){
         view.setTag(x.key);Bitmap ready=cache.get(x.key);view.setImageBitmap(ready);if(ready!=null||pool.isShutdown())return;
-        pool.execute(()->{Bitmap b=null;try{b=x.uri==null?fromPC(x):fromHere(x);}catch(Exception noPreview){}
+        pool.execute(()->{Bitmap b=null;try{b=x.uri==null?fromPC(x):fromHere(x,480);}catch(Exception noPreview){}
             final Bitmap done=b;if(done==null)return;
             main.post(()->{cache.put(x.key,done);if(x.key.equals(view.getTag())){view.setImageBitmap(done);view.setAlpha(0f);view.animate().alpha(1f).setDuration(180).start();}});});
     }
-    private Bitmap fromHere(Item x)throws Exception{
+    /** A larger preview for the opened photo. It is not kept. */
+    void sharper(Item x,ImageView view){
+        if(x.uri==null||Build.VERSION.SDK_INT<29||pool.isShutdown())return;
+        pool.execute(()->{try{Bitmap b=fromHere(x,1280);main.post(()->{if(x.key.equals(view.getTag()))view.setImageBitmap(b);});}catch(Exception keepSmall){}});
+    }
+    private Bitmap fromHere(Item x,int side)throws Exception{
         ContentResolver cr=context.getContentResolver();
-        if(Build.VERSION.SDK_INT>=29)return cr.loadThumbnail(x.uri,new Size(720,720),null);
+        if(Build.VERSION.SDK_INT>=29)return cr.loadThumbnail(x.uri,new Size(side,side),null);
         return x.video?MediaStore.Video.Thumbnails.getThumbnail(cr,x.id,MediaStore.Video.Thumbnails.MINI_KIND,null):MediaStore.Images.Thumbnails.getThumbnail(cr,x.id,MediaStore.Images.Thumbnails.MINI_KIND,null);
     }
     private Bitmap fromPC(Item x)throws Exception{

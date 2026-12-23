@@ -61,7 +61,7 @@ final class Ui {
         @Override protected void onDraw(Canvas c){
             float w=getWidth(),s=ui.dp(4),in=s/2;RectF r=new RectF(in,in,w-in,w-in);
             p.setStyle(done?Paint.Style.FILL:Paint.Style.STROKE);p.setStrokeWidth(s);p.setStrokeCap(Paint.Cap.ROUND);p.setColor(done?KUMKUM:ui.line);c.drawCircle(w/2,w/2,done?w/2:w/2-in,p);
-            if(!done){p.setColor(ui.red);c.drawArc(r,-90,Math.max(3,360*part),false,p);}
+            if(!done&&part>0){p.setColor(ui.red);c.drawArc(r,-90,Math.max(3,360*part),false,p);}
             int i=Math.round(w*.24f);Drawable d=done?check:arrow;d.setBounds(i,i,(int)w-i,(int)w-i);d.draw(c);
         }
     }

@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
         nav.removeAllViews();String[] names={"Photos","Devices","Settings"};int[] icons={R.drawable.ic_photo,R.drawable.ic_devices,R.drawable.ic_settings};
         for(int i=0;i<3;i++){
             final int to=i;int color=i==tab?ui.red:ui.second;LinearLayout t=ui.column();t.setGravity(Gravity.CENTER);
-            t.addView(ui.icon(icons[i],color),new LinearLayout.LayoutParams(ui.dp(24),ui.dp(24)));TextView l=ui.label(names[i],12,color,ui.semibold);l.setPadding(0,ui.dp(5),0,0);t.addView(l);
+            t.addView(ui.icon(icons[i],color),new LinearLayout.LayoutParams(ui.dp(24),ui.dp(24)));TextView l=ui.label(names[i],12,color,ui.semibold);l.setGravity(Gravity.CENTER);l.setPadding(0,ui.dp(5),0,0);t.addView(l);
             ui.press(t,()->choose(to));t.setSelected(i==tab);t.setContentDescription(names[i]);nav.addView(t,new LinearLayout.LayoutParams(0,-1,1));
         }
     }
@@ -140,7 +140,8 @@ public class MainActivity extends Activity {
         if(!want.equals(mainShown)){mainShown=want;mainSlot.removeAllViews();boolean red=want.startsWith("Get")||want.startsWith("Scan");
             mainSlot.addView(ui.button(want,red?Ui.KUMKUM:ui.neutral,Color.WHITE,()->{switch(want){case "Scan pairing code":toggle(false);scan();break;case "Stop":stopping=true;sync();break;case "Done":lastDone=0;toggle(false);break;case "Get photos now":receive(false);break;default:}}));}
         oneButton.setVisibility(paired&&!receiving&&!want.equals("Done")?View.VISIBLE:View.GONE);
-        trail.travel(receiving&&!stopping&&open&&current!=null?media.cache.get(current.key):null);
+        Bitmap moving=null;if(receiving&&!stopping&&open&&current!=null){moving=media.cache.get(current.key);Cell c=cells.get(current.key);if(moving==null&&c!=null&&c.picture.getDrawable() instanceof BitmapDrawable)moving=((BitmapDrawable)c.picture.getDrawable()).getBitmap();}
+        trail.travel(moving);
     }
     void set(TextView v,String s){if(!s.contentEquals(v.getText()))v.setText(s);}
 
@@ -151,7 +152,7 @@ public class MainActivity extends Activity {
         underline=new View(this);underline.setBackground(ui.shape(ui.red,2,0));bar.addView(underline,new FrameLayout.LayoutParams(ui.dp(42),ui.dp(3),Gravity.BOTTOM));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,ui.dp(76));lp.leftMargin=lp.rightMargin=ui.dp(12);l.addView(bar,lp);ui.addRule(l,0);
         drawFilters();bar.addOnLayoutChangeListener((v,a,b,c,d,e,f,g,h)->{if(c-a!=g-e)underline.setTranslationX(underlineAt(c-a));});
-        scroll=new ScrollView(this);photoList=ui.column();photoList.setPadding(0,0,0,ui.dp(28));scroll.addView(photoList);l.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        scroll=new ScrollView(this);scroll.setOnScrollChangeListener((v,a,b,c,d)->nearby());scroll.addOnLayoutChangeListener((v,a,b,c,d,e,f,g,h)->v.post(this::nearby));photoList=ui.column();photoList.setPadding(0,0,0,ui.dp(28));scroll.addView(photoList);l.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         fill(false);return l;
     }
     float underlineAt(int width){float w=width/5f;return w*filter+(w-ui.dp(42))/2;}
@@ -159,7 +160,7 @@ public class MainActivity extends Activity {
         filterRow.removeAllViews();
         for(int i=0;i<5;i++){
             final int to=i;int color=i==filter?ui.red:ui.second;LinearLayout f=ui.column();f.setGravity(Gravity.CENTER);ImageView icon=ui.icon(FILTER_ICONS[i],color);f.addView(icon,new LinearLayout.LayoutParams(ui.dp(24),ui.dp(24)));
-            TextView t=ui.label(FILTERS[i],13,color,ui.semibold);t.setPadding(0,ui.dp(6),0,0);f.addView(t);f.setSelected(i==filter);f.setContentDescription("Show "+FILTERS[i]);
+            TextView t=ui.label(FILTERS[i],13,color,ui.semibold);t.setGravity(Gravity.CENTER);t.setPadding(0,ui.dp(6),0,0);f.addView(t);f.setSelected(i==filter);f.setContentDescription("Show "+FILTERS[i]);
             ui.press(f,()->{if(to==filter)return;filter=to;shown=40;drawFilters();underline.animate().translationX(underlineAt(filterRow.getWidth())).setDuration(320).setInterpolator(new OvershootInterpolator(1f)).start();
                 View hop=((LinearLayout)filterRow.getChildAt(to)).getChildAt(0);hop.animate().translationY(-ui.dp(6)).setDuration(130).withEndAction(()->hop.animate().translationY(0).setDuration(240).setInterpolator(new OvershootInterpolator(3)).start()).start();
                 fill(true);scroll.scrollTo(0,0);});
@@ -194,24 +195,31 @@ public class MainActivity extends Activity {
         LinearLayout g=card(22);ui.add(g,ui.label("Google Photos",17,ui.text,ui.semibold),0);ui.add(g,ui.label("Saved here doesn’t mean backed up yet. Check in Google Photos.",15,ui.second,ui.regular),5);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.topMargin=ui.dp(16);g.addView(ui.small("Open Google Photos",ui.raised,ui.text,()->{Intent i=getPackageManager().getLaunchIntentForPackage("com.google.android.apps.photos");if(i!=null)startActivity(i);else tell("Google Photos isn’t installed","Install it from the Play Store, then turn on backup there.");}),lp);
         LinearLayout.LayoutParams out=new LinearLayout.LayoutParams(-1,-2);out.setMargins(ui.dp(20),ui.dp(30),ui.dp(20),0);photoList.addView(g,out);
+        photoList.post(this::nearby);
+    }
+    /** Keeps only the pictures near the visible part in memory, so a long list stays light. */
+    void nearby(){
+        if(scroll==null||scroll.getHeight()==0)return;int from=scroll.getScrollY()-scroll.getHeight(),to=scroll.getScrollY()+2*scroll.getHeight();
+        for(Cell c:cells.values()){if(!c.item.saved||c.item.uri==null||!(c.getParent() instanceof View))continue;View row=(View)c.getParent();int top=row.getTop()+(row.getParent() instanceof View?((View)row.getParent()).getTop():0);c.load(row.getHeight()>0&&top+row.getHeight()>from&&top<to);}
     }
     void section(String s){TextView t=ui.heading(s,24);t.setPadding(ui.dp(20),ui.dp(24),ui.dp(20),ui.dp(14));photoList.addView(t);}
     LinearLayout card(float radius){LinearLayout c=ui.column();c.setPadding(ui.dp(20),ui.dp(20),ui.dp(20),ui.dp(20));c.setBackground(ui.shape(ui.card,radius,0));return c;}
 
     /** One photo with its badge: a red arrow while it waits, a near-black tick once this Pixel checked it. */
     final class Cell extends LinearLayout{
-        final Media.Item item;final ImageView picture,badge;final TextView state;
+        boolean loaded;final Media.Item item;final ImageView picture,badge;final TextView state;
         Cell(Media.Item x,int height){
             super(MainActivity.this);item=x;setOrientation(VERTICAL);FrameLayout f=new FrameLayout(MainActivity.this);f.setBackgroundColor(ui.card);ui.clip(f,20);
-            picture=new ImageView(MainActivity.this);picture.setScaleType(ImageView.ScaleType.CENTER_CROP);f.addView(picture,new FrameLayout.LayoutParams(-1,-1));media.show(x,picture);
+            picture=new ImageView(MainActivity.this);picture.setScaleType(ImageView.ScaleType.CENTER_CROP);f.addView(picture,new FrameLayout.LayoutParams(-1,-1));if(x.uri==null)media.show(x,picture);
             if(x.video){ImageView v=ui.icon(R.drawable.ic_video,Color.WHITE);FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(ui.dp(22),ui.dp(22),Gravity.BOTTOM|Gravity.START);lp.setMargins(ui.dp(12),0,0,ui.dp(11));f.addView(v,lp);}
             badge=new ImageView(MainActivity.this);badge.setBackground(ui.shape(Color.WHITE,17,0));int p=ui.dp(8);badge.setPadding(p,p,p,p);FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(ui.dp(34),ui.dp(34),Gravity.TOP|Gravity.END);lp.setMargins(0,ui.dp(11),ui.dp(11),0);f.addView(badge,lp);
             addView(f,new LayoutParams(-1,ui.dp(height)));TextView name=ui.label(said(x.when),16,ui.text,ui.semibold);name.setPadding(0,ui.dp(10),0,0);name.setMaxLines(2);addView(name);
             state=ui.label("",14.5f,ui.second,ui.regular);state.setPadding(0,ui.dp(3),0,0);addView(state);update();cells.put(x.key,this);ui.press(this,()->{if(viewer==null)viewer=new Viewer(item,picture);});
         }
+        void load(boolean near){if(near==loaded)return;loaded=near;if(near)media.show(item,picture);else{picture.setTag(null);picture.setImageDrawable(null);}}
         void update(){
             badge.setImageResource(item.saved?R.drawable.ic_check:R.drawable.ic_down);badge.setImageTintList(android.content.res.ColorStateList.valueOf(item.saved?Ui.INK:Ui.KUMKUM));
-            state.setText(item.saved?"Saved on this Pixel":item==current&&receiving?"On its way":"Waiting on your PC");setContentDescription((item.video?"Video, ":"Photo, ")+said(item.when)+". "+state.getText());
+            state.setText(item.saved?"Saved on this Pixel":same(item,current)&&receiving?"On its way":"Waiting on your PC");setContentDescription((item.video?"Video, ":"Photo, ")+said(item.when)+". "+state.getText());
         }
         void pop(){update();badge.setScaleX(.3f);badge.setScaleY(.3f);badge.animate().scaleX(1.22f).scaleY(1.22f).setDuration(200).withEndAction(()->badge.animate().scaleX(1).scaleY(1).setDuration(180).start()).start();}
         void appear(int n){setAlpha(0);setScaleX(.94f);setScaleY(.94f);animate().alpha(1).scaleX(1).scaleY(1).setStartDelay(50L*Math.min(n,10)).setDuration(260).withEndAction(()->animate().setStartDelay(0)).start();}
@@ -223,7 +231,7 @@ public class MainActivity extends Activity {
         Viewer(Media.Item x,View source){
             int[] a=new int[2],b=new int[2];source.getLocationInWindow(a);root.getLocationInWindow(b);from.set(a[0]-b[0],a[1]-b[1],a[0]-b[0]+source.getWidth(),a[1]-b[1]+source.getHeight());
             layer.setElevation(ui.dp(16));layer.setClickable(true);layer.setBackgroundColor(0);root.addView(layer,new FrameLayout.LayoutParams(-1,-1));
-            picture.setScaleType(ImageView.ScaleType.CENTER_CROP);picture.setBackgroundColor(ui.card);picture.setContentDescription(x.video?"Video":"Photo");layer.addView(picture,new FrameLayout.LayoutParams(1,1));media.show(x,picture);
+            picture.setScaleType(ImageView.ScaleType.CENTER_CROP);picture.setBackgroundColor(ui.card);picture.setContentDescription(x.video?"Video":"Photo");layer.addView(picture,new FrameLayout.LayoutParams(1,1));media.show(x,picture);media.sharper(x,picture);
             int photo=Math.round(root.getHeight()*.48f);LinearLayout s=ui.column();s.setPadding(ui.dp(24),ui.dp(26),ui.dp(24),ui.dp(28));GradientDrawable g=ui.shape(ui.bg,0,0);float r=ui.dp(28);g.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});sheet.setBackground(g);sheet.setFillViewport(true);sheet.addView(s);
             FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-1,-1);lp.topMargin=photo;layer.addView(sheet,lp);
             s.addView(ui.heading(said(x.when),28));ui.add(s,ui.label(x.name,16,ui.second,ui.regular),5);
@@ -260,7 +268,7 @@ public class MainActivity extends Activity {
     void device(LinearLayout l,String name,String line,String count,boolean pc,float gap){
         LinearLayout c=ui.row();c.setBackground(ui.shape(ui.card,24,0));c.setPadding(ui.dp(22),ui.dp(12),ui.dp(14),ui.dp(12));c.setMinimumHeight(ui.dp(158));
         LinearLayout w=ui.column();w.addView(ui.label(name,20,ui.text,ui.bold));ui.add(w,ui.label(line,15,ui.second,ui.regular),4);ui.add(w,ui.label(count,15,ui.text,ui.semibold),22);c.addView(w,new LinearLayout.LayoutParams(0,-2,1));
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(ui.dp(pc?136:70),ui.dp(pc?122:134));if(!pc)lp.rightMargin=ui.dp(26);c.setClipChildren(false);c.addView(new Ui.Drawing(ui,pc),lp);c.setContentDescription(name+". "+line+". "+count);ui.add(l,c,gap);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(ui.dp(pc?136:70),ui.dp(pc?122:134));if(!pc)lp.rightMargin=ui.dp(26);c.setClipChildren(false);c.setClipToPadding(false);c.addView(new Ui.Drawing(ui,pc),lp);c.setContentDescription(name+". "+line+". "+count);ui.add(l,c,gap);
     }
     View settingsPage(){
         LinearLayout l=startPage("Settings");ui.add(l,ui.heading("Appearance",22),26);
@@ -301,7 +309,7 @@ public class MainActivity extends Activity {
         executor.execute(()->{
             String end;boolean bad=false;
             try{
-                int pending=greet();JSONArray files=client.manifest();take(files,pending);ui(()->{total=one?1:Math.max(1,Math.min(waiting,fresh.size()));current=next();fill(false);sync();});
+                int pending=greet();JSONArray files=client.manifest();take(files,pending);ui(()->{total=one?1:Math.max(1,Math.min(waiting,fresh.size()));current=next();fill(false);Cell c=current==null?null:cells.get(current.key);if(c!=null)c.update();sync();});
                 int n=new Transfer(this,client).run(one,this::progress);
                 end=n==0?"Nothing was waiting on your PC.":(n==1?"1 photo":String.format(Locale.getDefault(),"%,d photos",n))+" saved and checked on this Pixel.";
             }catch(Stopped s){end="Stopped. What has arrived is safe, and the rest continues from here next time.";
@@ -312,14 +320,15 @@ public class MainActivity extends Activity {
                 if(tab==PHOTOS)fill(false);else if(viewer==null)drawPage(0);sync();});
         });
     }
+    static boolean same(Media.Item a,Media.Item b){return a==b||a!=null&&b!=null&&a.key.equals(b.key);}
     Media.Item next(){for(Media.Item x:fresh)if(!x.saved)return x;return null;}
     /** Called by Transfer while a file arrives and once more when it has been saved and checked. Both name the file, so a tick never lands on another photo. */
     void progress(String text,int part){
         final String saidDone="Verified on Pixel: ";final boolean done=text.startsWith(saidDone);final String name=done?text.substring(saidDone.length()):text;
         ui(()->{
             Media.Item x=null;for(Media.Item y:fresh)if(!y.saved&&y.name.equals(name)){x=y;break;}
-            if(done){arrived++;percent=0;waiting=Math.max(0,waiting-1);if(x!=null){x.saved=true;Cell c=cells.get(x.key);if(c!=null)c.pop();}x=arrived<total?next():null;}else percent=part;
-            if(x!=current){current=x;Cell c=x==null?null:cells.get(x.key);if(c!=null)c.update();}
+            if(done){arrived++;percent=0;waiting=Math.max(0,waiting-1);if(x!=null){x.saved=true;Cell c=cells.get(x.key);if(c!=null){c.item.saved=true;c.pop();}}x=arrived<total?next():null;}else percent=part;
+            if(!same(x,current)){Media.Item old=current;current=x;for(Media.Item y:new Media.Item[]{old,x}){Cell c=y==null?null:cells.get(y.key);if(c!=null)c.update();}}
             sync();
         });
         if(stopping)throw new Stopped();
@@ -327,6 +336,8 @@ public class MainActivity extends Activity {
 
     static String plain(Exception e){
         if(e instanceof javax.net.ssl.SSLException&&String.valueOf(e.getMessage()).contains("does not match"))return "This is not the PC you paired with. Pair it again in Settings.";
+        String said=String.valueOf(e.getMessage());
+        if(e instanceof java.net.ProtocolException||e instanceof java.io.EOFException||said.startsWith("unexpected end of stream")||said.startsWith("Incomplete transfer"))return "The connection to your PC was lost. What has arrived is safe, and the rest continues from here next time.";
         if(e instanceof java.net.SocketException||e instanceof java.net.SocketTimeoutException||e instanceof java.net.UnknownHostException||e instanceof javax.net.ssl.SSLException)return "Your PC isn’t answering. Check that it’s on and connected to home Wi-Fi.";
         return e.getMessage()==null?"Something went wrong. Try again.":e.getMessage();
     }
@@ -335,7 +346,8 @@ public class MainActivity extends Activity {
     String version(){try{return getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Exception e){return "unknown";}}
 
     // --- Pairing and updates ------------------------------------------------------------
-    AlertDialog.Builder dialog(String title){return new AlertDialog.Builder(this,ui.dark?android.R.style.Theme_DeviceDefault_Dialog_Alert:android.R.style.Theme_DeviceDefault_Light_Dialog_Alert).setTitle(title);}
+    AlertDialog.Builder dialog(String title){return new AlertDialog.Builder(this,ui.dark?android.R.style.Theme_DeviceDefault_Dialog_Alert:android.R.style.Theme_DeviceDefault_Light_Dialog_Alert){
+        @Override public AlertDialog show(){AlertDialog d=super.show();for(int b:new int[]{AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL})if(d.getButton(b)!=null)d.getButton(b).setTextColor(ui.red);return d;}}.setTitle(title);}
     void tell(String title,String text){dialog(title).setMessage(text).setPositiveButton("OK",null).show();}
     /** A short job with a waiting box, so its answer is always seen. */
     void work(String intro,String failed,Job job){
