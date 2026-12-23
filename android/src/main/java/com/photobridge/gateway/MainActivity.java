@@ -46,17 +46,19 @@ public class MainActivity extends Activity {
     @Override protected void onResume(){super.onResume();active=true;handler.removeCallbacks(poll);handler.post(poll);loadSaved();}
     @Override protected void onPause(){active=false;handler.removeCallbacks(poll);super.onPause();}
     @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);stopping=true;executor.shutdown();media.pool.shutdown();super.onDestroy();}
-    @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);if("System".equals(appearance()))build();}
+    @Override public void onConfigurationChanged(Configuration c){super.onConfigurationChanged(c);if("System".equals(appearance())&&ui.dark!=night())build();}
     @Override public void onBackPressed(){if(viewer!=null)viewer.close();else if(open)toggle(false);else if(tab!=PHOTOS)choose(PHOTOS);else super.onBackPressed();}
     void ui(Runnable r){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())r.run();});}
     String appearance(){return client.prefs.getString("appearance","System");}
 
+    boolean night(){return (getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;}
+
     void build(){
-        String mode=appearance();boolean dark=mode.equals("Dark")||mode.equals("System")&&(getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;
+        String mode=appearance();boolean dark=mode.equals("Dark")||mode.equals("System")&&night();
         ui=new Ui(this,dark);open=false;viewer=null;if(morph!=null)morph.cancel();
         Window w=getWindow();w.setBackgroundDrawable(new ColorDrawable(ui.bg));w.setStatusBarColor(ui.bg);w.setNavigationBarColor(ui.bg);
         w.getDecorView().setSystemUiVisibility(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|(Build.VERSION.SDK_INT>=26?View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0));
-        root=new FrameLayout(this);root.setBackgroundColor(ui.bg);setContentView(root);
+        root=new FrameLayout(this);root.setBackgroundColor(ui.bg);root.setFitsSystemWindows(true);root.setKeepScreenOn(receiving);setContentView(root);
         LinearLayout all=ui.column();root.addView(all,new FrameLayout.LayoutParams(-1,-1));
         page=new FrameLayout(this);all.addView(page,new LinearLayout.LayoutParams(-1,0,1));
         ui.addRule(all,0);nav=ui.row();all.addView(nav,new LinearLayout.LayoutParams(-1,ui.dp(72)));
@@ -205,7 +207,7 @@ public class MainActivity extends Activity {
             if(x.video){ImageView v=ui.icon(R.drawable.ic_video,Color.WHITE);FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(ui.dp(22),ui.dp(22),Gravity.BOTTOM|Gravity.START);lp.setMargins(ui.dp(12),0,0,ui.dp(11));f.addView(v,lp);}
             badge=new ImageView(MainActivity.this);badge.setBackground(ui.shape(Color.WHITE,17,0));int p=ui.dp(8);badge.setPadding(p,p,p,p);FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(ui.dp(34),ui.dp(34),Gravity.TOP|Gravity.END);lp.setMargins(0,ui.dp(11),ui.dp(11),0);f.addView(badge,lp);
             addView(f,new LayoutParams(-1,ui.dp(height)));TextView name=ui.label(said(x.when),16,ui.text,ui.semibold);name.setPadding(0,ui.dp(10),0,0);name.setMaxLines(2);addView(name);
-            state=ui.label("",14.5f,ui.second,ui.regular);state.setPadding(0,ui.dp(3),0,0);addView(state);update();cells.put(x.key,this);ui.press(this,()->viewer=new Viewer(item,picture));
+            state=ui.label("",14.5f,ui.second,ui.regular);state.setPadding(0,ui.dp(3),0,0);addView(state);update();cells.put(x.key,this);ui.press(this,()->{if(viewer==null)viewer=new Viewer(item,picture);});
         }
         void update(){
             badge.setImageResource(item.saved?R.drawable.ic_check:R.drawable.ic_down);badge.setImageTintList(android.content.res.ColorStateList.valueOf(item.saved?Ui.INK:Ui.KUMKUM));
@@ -311,13 +313,17 @@ public class MainActivity extends Activity {
         });
     }
     Media.Item next(){for(Media.Item x:fresh)if(!x.saved)return x;return null;}
-    /** Called by Transfer while a file arrives and once more when it has been saved and checked. */
+    /** Called by Transfer while a file arrives and once more when it has been saved and checked. Both name the file, so a tick never lands on another photo. */
     void progress(String text,int part){
-        if(text.startsWith("Verified on Pixel: "))ui(()->{Media.Item x=current;arrived++;percent=0;waiting=Math.max(0,waiting-1);if(x!=null){x.saved=true;Cell c=cells.get(x.key);if(c!=null)c.pop();}move();});
-        else ui(()->{percent=part;sync();});
+        final String saidDone="Verified on Pixel: ";final boolean done=text.startsWith(saidDone);final String name=done?text.substring(saidDone.length()):text;
+        ui(()->{
+            Media.Item x=null;for(Media.Item y:fresh)if(!y.saved&&y.name.equals(name)){x=y;break;}
+            if(done){arrived++;percent=0;waiting=Math.max(0,waiting-1);if(x!=null){x.saved=true;Cell c=cells.get(x.key);if(c!=null)c.pop();}x=arrived<total?next():null;}else percent=part;
+            if(x!=current){current=x;Cell c=x==null?null:cells.get(x.key);if(c!=null)c.update();}
+            sync();
+        });
         if(stopping)throw new Stopped();
     }
-    void move(){current=arrived<total?next():null;Cell c=current==null?null:cells.get(current.key);if(c!=null)c.update();sync();}
 
     static String plain(Exception e){
         if(e instanceof javax.net.ssl.SSLException&&String.valueOf(e.getMessage()).contains("does not match"))return "This is not the PC you paired with. Pair it again in Settings.";
