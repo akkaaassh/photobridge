@@ -1,21 +1,16 @@
-PhotoBridge 0.6
+PhotoBridge 0.7
 
-New
-- Ready for the PhotoBridge iPhone app: Devices > Pair iPhone. Uploads resume, and nothing counts as saved until this PC has verified it.
-- The iPhone and Pixel can stay paired together.
-- Works over Tailscale when it is installed on this PC.
-- Optional: keep this PC awake while the server is on (Settings).
+Only your own camera photos go to Google Photos
+- The Pixel now receives only photos and videos taken with cameras you confirm as yours: normal photos, the still of Live Photos, selfies, videos, slow motion, time-lapses and your edited copies.
+- Screenshots, screen recordings, downloads and photos from other people stay on this PC. Everything is still backed up here.
+- After updating, Home asks which cameras are yours. Nothing goes to the Pixel until you answer.
+- Files already waiting for the Pixel are checked first. Files already delivered are not recalled.
 
-Safer
-- Files whose hash does not match are now reported in Activity instead of waiting silently.
-- A damaged or missing library copy is repaired when a good copy arrives. The damaged file is kept beside it.
-- Files marked as broken after a drive problem recover by themselves.
-- The tracking database is backed up daily, and before every update.
+New: Choose
+- See everything that was kept back, with previews. Select photos, such as ones friends sent by AirDrop, and send them to the Pixel.
 
-Better
-- New files keep their original names. "(2)" is added only when a different photo already has that name. Existing files are not renamed.
-- New HEIC photos and videos are filed by the date they were taken.
-- One very large video no longer blocks the Pixel queue.
-- Files too large for Google Photos, and the video half of Live Photos sent by the iPhone app, are kept on this PC and held from the Pixel.
+Good to know
+- Install iPhone app 0.7 as well. It tells this PC which photos were received later, so an AirDrop from a friend with the same iPhone model is kept back too.
+- Photos taken inside other apps often carry no camera details. They wait in Choose.
 
-Your settings, database, library and Pixel pairing are kept.
+Your settings, database, library and pairings are kept. The database is backed up before the update.

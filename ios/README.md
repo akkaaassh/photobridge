@@ -3,7 +3,7 @@
 Sends the original photos and videos from an iPhone to the PhotoBridge app on a PC.
 It only reads the photo library. A green tick means the PC has confirmed that file.
 
-Needs iOS 26 or later, and PhotoBridge 0.6 or later on the PC.
+Needs iOS 26 or later, and PhotoBridge 0.6 or later on the PC. With 0.7 on both, the app also tells the PC whether each item came from the camera, is a screen capture, or was added later (AirDrop, downloads), so only your own captures go on to Google Photos.
 
 ## Reinstall (every 7 days)
 

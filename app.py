@@ -71,10 +71,30 @@ class Bridge:
             try:
                 d=shutil.disk_usage(cfg["library"]);disk={"total":d.total,"used":d.used,"free":d.free}
             except OSError:pass
-        return dict(config=cfg,stats=s,disk=disk,busy=self._busy or self._updating,status=self._status,version=RELEASE["version"],system_dark=system_dark(),update_status=self._update_status,build=BUILD,update_candidate=self._candidate,update_progress=self._update_progress,update_checking=self._checking,update_installing=self._updating,gateway=self._gateway.status(),shortcuts=dict(self._index_status))
+        return dict(config=cfg,stats=s,disk=disk,busy=self._busy or self._updating,status=self._status,version=RELEASE["version"],system_dark=system_dark(),update_status=self._update_status,build=BUILD,update_candidate=self._candidate,update_progress=self._update_progress,update_checking=self._checking,cameras=self._engine.cameras(),update_installing=self._updating,gateway=self._gateway.status(),shortcuts=dict(self._index_status))
     def media(self,query="",state=None,offset=0):
         if state not in (None,"queued","held","delivered"):raise ValueError("Invalid filter.")
         return self._engine.list_media(str(query)[:250],state,limit=251,offset=max(0,int(offset)))
+    def choices(self,group=None,offset=0):return self._engine.choices(group,limit=61,offset=max(0,int(offset)))
+    def set_camera(self,model,mine):
+        if not isinstance(model,str) or not isinstance(mine,bool):raise ValueError("Invalid value.")
+        self._engine.set_camera(model,mine)
+    def thumbs(self,hashes):
+        """Small previews for choosing photos. Made once and kept in the app folder, never in the library."""
+        folder=APP/"thumbs";folder.mkdir(exist_ok=True);out={}
+        for sha in self._hashes(hashes)[:12]:
+            cached=folder/(sha+".jpg")
+            try:
+                if not cached.is_file():
+                    x=self._entry(sha)
+                    if x["kind"]!="Photo":raise ValueError("No preview")
+                    from PIL import Image,ImageOps
+                    with Image.open(x["path"]) as im:
+                        im.draft("RGB",(640,640));im=ImageOps.exif_transpose(im);im.thumbnail((320,320))
+                        temp=folder/f"{sha}.{threading.get_ident()}.part";im.convert("RGB").save(temp,format="JPEG",quality=80);os.replace(temp,cached)
+                out[sha]="data:image/jpeg;base64,"+base64.b64encode(cached.read_bytes()).decode()
+            except Exception:out[sha]=""
+        return out
     def activity(self):return self._engine.events()
     def gateway_start(self,host):
         self._gateway.start(host)
@@ -210,6 +230,8 @@ class Bridge:
         """Keeps the server reachable and, if asked, the PC awake. Separate from long scans."""
         awake=False
         while not self._stop.wait(15):
+            try:self._engine.check_origins(stop=self._stop.is_set)
+            except Exception as exc:self._engine.log_once("origins","Checking where files came from: "+str(exc),"Warning")
             enabled=self._config.get("gateway_enabled") and self._config.get("gateway_host")
             if enabled and not self._updating:
                 try:self._gateway.watch(self._config["gateway_host"])
@@ -300,11 +322,13 @@ def self_test():
     import tempfile,webview,qrcode,zeroconf,pillow_heif
     from PIL import Image
     from core import file_date,HEIF
+    from origin import read_origin
     if not HEIF:raise RuntimeError("HEIC support missing")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-        d=Path(d);im=Image.new("RGB",(320,320),"green");ex=Image.Exif();ex[306]="2020:02:03 04:05:06"
+        d=Path(d);im=Image.new("RGB",(320,320),"green");ex=Image.Exif();ex[306]="2020:02:03 04:05:06";ex[271]="Apple";ex[272]="iPhone Test"
         pillow_heif.from_pillow(im).save(d/"a.heic",exif=ex.tobytes())
         if file_date(d/"a.heic")[0].year!=2020:raise RuntimeError("HEIC date failed")
+        if read_origin(d/"a.heic","Photo")!=("camera","iPhone Test"):raise RuntimeError("HEIC camera failed")
         (d/"in").mkdir();(d/"in"/"IMG_1.HEIC").write_bytes((d/"a.heic").read_bytes())
         e=Engine(d/"t.sqlite3");e.scan(d/"in",d/"lib",settle=0)
         if not (d/"lib"/"2020"/"02"/"IMG_1.HEIC").is_file():raise RuntimeError("Archive failed")

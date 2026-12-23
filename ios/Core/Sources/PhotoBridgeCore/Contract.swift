@@ -8,15 +8,35 @@ public struct UploadItem: Codable, Equatable, Sendable {
     public var asset_id: String
     public var resource: ResourceKind
     public var captured_at: String?
+    /// How the item got onto this iPhone. Hubs older than 0.7 ignore it.
+    public var origin: Origin?
 
-    public init(sha: String, size: Int64, name: String, assetID: String, resource: ResourceKind, capturedAt: String?) {
+    public init(sha: String, size: Int64, name: String, assetID: String, resource: ResourceKind, capturedAt: String?, origin: Origin? = nil) {
         self.sha = sha; self.size = size; self.name = name
-        asset_id = assetID; self.resource = resource; captured_at = capturedAt
+        asset_id = assetID; self.resource = resource; captured_at = capturedAt; self.origin = origin
     }
 
     public static func timestamp(_ date: Date, zone: TimeZone = .current) -> String {
         date.formatted(Date.ISO8601FormatStyle(timeZone: zone).year().month().day()
             .timeZone(separator: .colon).time(includingFractionalSeconds: false))
+    }
+}
+
+/// What the PC needs to keep everything but the owner's own captures off Google Photos.
+public enum Origin: String, Codable, Sendable {
+    case camera, screenshot
+    /// Received or saved: AirDrop, Messages, downloads, other apps.
+    case added
+
+    /// The camera saves a capture as soon as it ends. Anything that joined the library later came from somewhere else,
+    /// even if a friend took it with the same iPhone model.
+    public static func of(screenCapture: Bool, created: Date?, joined: Date?, duration: TimeInterval = 0, timelapse: Bool = false) -> Origin? {
+        if screenCapture { return .screenshot }
+        guard let created, let joined else { return nil }
+        let gap = joined.timeIntervalSince(created)
+        // A time-lapse plays for seconds but may have been recorded for hours.
+        let longest = timelapse ? 12 * 3600 : duration + 120
+        return gap >= -120 && gap <= longest ? .camera : .added
     }
 }
 

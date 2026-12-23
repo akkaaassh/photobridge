@@ -109,3 +109,26 @@ actor ScriptedHub: HubAPI {
 }
 
 actor Links { var all: [Bool] = []; func add(_ up: Bool) { all.append(up) } }
+
+@Suite struct OriginTests {
+    let shot = Date(timeIntervalSince1970: 1_797_967_726)
+    func origin(_ gap: TimeInterval?, duration: TimeInterval = 0, timelapse: Bool = false, screen: Bool = false) -> Origin? {
+        .of(screenCapture: screen, created: shot, joined: gap.map(shot.addingTimeInterval), duration: duration, timelapse: timelapse)
+    }
+    @Test func onlyCapturesThatJoinRightAwayAreFromTheCamera() {
+        #expect(origin(2) == .camera)
+        #expect(origin(620, duration: 600) == .camera)              // saved when a 10-minute video ends
+        #expect(origin(3 * 3600, duration: 25, timelapse: true) == .camera)
+        #expect(origin(3 * 3600, duration: 25) == .added)
+        #expect(origin(600) == .added)                              // AirDrop ten minutes later
+        #expect(origin(-86400) == .added)
+        #expect(origin(2, screen: true) == .screenshot)
+        #expect(origin(nil) == nil)
+    }
+    @Test func theHubReceivesIt() throws {
+        var item = UploadItem(sha: print64, size: 1, name: "a.jpg", assetID: "a", resource: .photo, capturedAt: nil, origin: .added)
+        #expect(String(decoding: try JSONEncoder().encode(item), as: UTF8.self).contains(#""origin":"added""#))
+        item.origin = nil
+        #expect(!String(decoding: try JSONEncoder().encode(item), as: UTF8.self).contains("origin"))
+    }
+}

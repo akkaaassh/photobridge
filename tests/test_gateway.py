@@ -1,11 +1,14 @@
 import hashlib, http.client, json, ssl, tempfile, time, unittest
 from pathlib import Path
+from unittest.mock import patch
 from core import Engine
 from gateway import Gateway
 class GatewayTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
         self.engine=Engine(self.root/'db.sqlite');self.g=Gateway(self.engine,self.root/'identity')
+        patcher=patch("core.read_origin",return_value=("camera","Test Phone"));patcher.start();self.addCleanup(patcher.stop)
+        with self.engine.db() as c:c.execute("INSERT INTO cameras VALUES('Test Phone',1)")
         src=self.root/'incoming';src.mkdir();self.data=b'photo-transfer-test'*2000
         (src/'IMG_1234.jpg').write_bytes(self.data);self.engine.scan(src,self.root/'master',settle=0)
         self.sha=hashlib.sha256(self.data).hexdigest()

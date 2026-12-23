@@ -4,7 +4,10 @@ public struct AssetRef: Sendable, Equatable, Identifiable {
     public var id: String
     public var modified: Double
     public var created: Date?
-    public init(id: String, modified: Double, created: Date?) { self.id = id; self.modified = modified; self.created = created }
+    public var origin: Origin?
+    public init(id: String, modified: Double, created: Date?, origin: Origin? = nil) {
+        self.id = id; self.modified = modified; self.created = created; self.origin = origin
+    }
 }
 
 public struct ResourceRef: Sendable, Equatable {
@@ -70,9 +73,10 @@ public struct SyncEngine: Sendable {
             await on(.hub(status))
             guard status.ready else { return .paused("The library drive on the PC is missing. Connect it, then sync again.") }
             try await store.clearProblem()
-            try await refreshKnown()
+            let assets = await source.assets()
+            try await refreshKnown(assets)
             try await recoverIfNeeded(status)
-            let todo = Self.waiting(await source.assets(), try await store.assets())
+            let todo = Self.waiting(assets, try await store.assets())
             await report(waiting: todo.count)
             var lastReport = ContinuousClock.now
             for (n, asset) in todo.enumerated() {
@@ -97,8 +101,11 @@ public struct SyncEngine: Sendable {
     }
 
     /// Asks the PC about every ticked file, so ticks move on to Pixel and lost files are sent again.
-    private func refreshKnown() async throws {
-        let rows = try await store.storedFiles()
+    /// Also tells it where each one came from, which app versions before 0.7 did not.
+    private func refreshKnown(_ assets: [AssetRef]) async throws {
+        let origins = Dictionary(assets.map { ($0.id, $0.origin) }) { a, _ in a }
+        var rows = try await store.storedFiles()
+        for i in rows.indices { rows[i].item.origin = origins[rows[i].item.asset_id] ?? nil }
         for start in stride(from: 0, to: rows.count, by: Self.batch) {
             try Task.checkCancellation()
             let part = Array(rows[start..<min(start + Self.batch, rows.count)])
@@ -166,7 +173,7 @@ public struct SyncEngine: Sendable {
     // MARK: One asset
     private func item(_ file: ExportedFile, _ resource: ResourceRef, _ asset: AssetRef) -> UploadItem {
         UploadItem(sha: file.sha, size: file.size, name: resource.name, assetID: asset.id, resource: resource.kind,
-                   capturedAt: asset.created.map { UploadItem.timestamp($0) })
+                   capturedAt: asset.created.map { UploadItem.timestamp($0) }, origin: asset.origin)
     }
 
     private func export(_ resource: ResourceRef, _ asset: AssetRef) async throws -> ExportedFile {

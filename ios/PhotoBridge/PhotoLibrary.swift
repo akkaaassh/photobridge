@@ -106,5 +106,11 @@ private final class Request: @unchecked Sendable {
 }
 
 extension PHAsset {
-    var ref: AssetRef { AssetRef(id: localIdentifier, modified: modificationDate?.timeIntervalSinceReferenceDate ?? 0, created: creationDate) }
+    var ref: AssetRef {
+        AssetRef(id: localIdentifier, modified: modificationDate?.timeIntervalSinceReferenceDate ?? 0, created: creationDate, origin: origin)
+    }
+    private var origin: Origin? {
+        Origin.of(screenCapture: !mediaSubtypes.isDisjoint(with: [.photoScreenshot, .videoScreenRecording]), created: creationDate,
+                  joined: addedDate, duration: duration, timelapse: mediaSubtypes.contains(.videoTimelapse))
+    }
 }

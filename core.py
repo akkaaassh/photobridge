@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from origin import HEIF,CAMERA,SCREENSHOT,OTHER,LIVE,moov,read_origin
 
 MEDIA = {".jpg",".jpeg",".heic",".heif",".png",".gif",".webp",".tif",".tiff",".bmp",
          ".dng",".raw",".cr2",".cr3",".arw",".nef",".raf",".rw2",".avif",
@@ -22,13 +23,19 @@ CHUNK = 4 * 1024 * 1024
 UPLOADS = "PhotoBridge-Uploads"
 CONTROL = "PhotoBridge-Control"
 PARTS = ".photobridge-incoming"
-SCHEMA = 2
+SCHEMA = 3
 GOOGLE_PHOTO_LIMIT = 200 * 1024 * 1024
 GOOGLE_VIDEO_LIMIT = 10 * 1024 ** 3
 SHA_RE = re.compile(r"^[a-f0-9]{64}$")
 RESERVED = {"con","prn","aux","nul",*(f"com{i}" for i in range(1,10)),*(f"lpt{i}" for i in range(1,10))}
 MISMATCH_AFTER = 60
 COUNTS = ("added","duplicate","repaired","waiting","mismatch","skipped","errors")
+# What the Pixel may see. A file whose origin was never checked is not offered, unless the owner chose it.
+READY="queue_state='queued' AND integrity='verified' AND kind IN ('Photo','Video') AND (origin!='' OR choice='user')"
+# Taken with one of the owner's cameras, and not contradicted by the iPhone app (AirDrop, downloads, screenshots).
+MINE=f"""origin='{CAMERA}' AND camera IN (SELECT model FROM cameras WHERE mine=1)
+  AND (NOT EXISTS(SELECT 1 FROM phone_items i WHERE i.sha=media.sha AND i.origin!='')
+       OR EXISTS(SELECT 1 FROM phone_items i WHERE i.sha=media.sha AND i.origin='{CAMERA}'))"""
 UPLOAD_ID = re.compile(r"^([a-f0-9]{64})(?:-[a-zA-Z0-9-]{1,64})?$")
 
 def stamp():
@@ -60,35 +67,17 @@ def safe_name(name):
 
 def video_date(p):
     """Capture date from QuickTime/MP4 metadata, without reading the video itself."""
-    with open(p,"rb") as f:
-        end=os.fstat(f.fileno()).st_size;pos=0
-        while pos+8<=end:
-            f.seek(pos);head=f.read(16)
-            if len(head)<8:return None
-            size=int.from_bytes(head[:4],"big");kind=head[4:8];skip=8
-            if size==1:size=int.from_bytes(head[8:16],"big");skip=16
-            elif size==0:size=end-pos
-            if size<skip:return None
-            if kind==b"moov":
-                f.seek(pos+skip);moov=f.read(min(size-skip,64*1024*1024))
-                # Apple writes the local capture time with its UTC offset.
-                m=re.search(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[+-]\d\d:?\d\d",moov)
-                if m:return dt.datetime.strptime(m[1].decode(),"%Y-%m-%dT%H:%M:%S")
-                i=moov.find(b"mvhd")
-                if i<0:return None
-                wide=moov[i+4:i+5]==b"\x01";raw=moov[i+8:i+(16 if wide else 12)]
-                seconds=int.from_bytes(raw,"big")-2082844800
-                if not 0<seconds<4102444800:return None
-                return dt.datetime.fromtimestamp(seconds)
-            pos+=size
-    return None
-
-def heif_support():
-    try:
-        import pillow_heif
-        pillow_heif.register_heif_opener();return True
-    except Exception:return False
-HEIF=heif_support()
+    data=moov(p)
+    if not data:return None
+    # Apple writes the local capture time with its UTC offset.
+    m=re.search(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[+-]\d\d:?\d\d",data)
+    if m:return dt.datetime.strptime(m[1].decode(),"%Y-%m-%dT%H:%M:%S")
+    i=data.find(b"mvhd")
+    if i<0:return None
+    wide=data[i+4:i+5]==b"\x01";raw=data[i+8:i+(16 if wide else 12)]
+    seconds=int.from_bytes(raw,"big")-2082844800
+    if not 0<seconds<4102444800:return None
+    return dt.datetime.fromtimestamp(seconds)
 
 def media_type(p):
     ext=p.suffix.lower()
@@ -156,7 +145,14 @@ class Engine:
             CREATE INDEX IF NOT EXISTS phone_items_sha ON phone_items(sha);
             CREATE INDEX IF NOT EXISTS media_queue ON media(queue_state);
             CREATE INDEX IF NOT EXISTS media_date_idx ON media(media_date);
+            CREATE TABLE IF NOT EXISTS cameras(model TEXT PRIMARY KEY, mine INTEGER NOT NULL);
             """)
+            have={x["name"] for x in c.execute("PRAGMA table_info(media)")}
+            for column in ("origin","camera","choice"):
+                if column not in have:c.execute(f"ALTER TABLE media ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+            # Files already held were held on purpose, so the camera rule never releases them.
+            if "choice" not in have:c.execute("UPDATE media SET choice='user' WHERE queue_state='held'")
+            if "origin" not in {x["name"] for x in c.execute("PRAGMA table_info(phone_items)")}:c.execute("ALTER TABLE phone_items ADD COLUMN origin TEXT NOT NULL DEFAULT ''")
             if c.execute("PRAGMA user_version").fetchone()[0]<SCHEMA:c.execute(f"PRAGMA user_version={SCHEMA}")
         self.observed={}
         self._pending_uploads={}
@@ -296,7 +292,7 @@ class Engine:
                 except FileExistsError: continue
             return dest
         raise IOError("Too many files share this name.")
-    def _commit(self,stage,folder,name,digest,size,date,date_source,origin,hold,partner=None):
+    def _commit(self,stage,folder,name,digest,size,date,date_source,source,hold,partner=None,live=False):
         """Move a verified staged file into the library and record it. Also repairs a damaged copy."""
         with self.write_lock:
             with self.db() as c:row=c.execute("SELECT * FROM media WHERE sha=?",(digest,)).fetchone()
@@ -317,15 +313,66 @@ class Engine:
                 self._mark(digest,dest,"verified");self.log(f"Archive copy repaired: {row['name']}")
                 return "repaired"
             kind=media_type(dest)
-            state="local_only" if kind=="Sidecar" else "held" if hold else "queued"
-            if state=="queued" and size>(GOOGLE_VIDEO_LIMIT if kind=="Video" else GOOGLE_PHOTO_LIMIT):
-                state="held";self.log(f"Kept on this PC only: {name} is larger than Google Photos accepts.","Warning")
+            came,camera=(LIVE,"") if live else read_origin(dest,kind)
+            if kind!="Sidecar" and not hold and size>(GOOGLE_VIDEO_LIMIT if kind=="Video" else GOOGLE_PHOTO_LIMIT):
+                self.log(f"Kept on this PC only: {name} is larger than Google Photos accepts.","Warning")
             with self.db() as c:
-                c.execute("INSERT INTO media VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (digest,name,str(dest),size,kind,date.isoformat(),date_source,stamp(),origin,"verified",stamp(),state,"unverified"))
+                c.execute("""INSERT INTO media(sha,name,path,size,kind,media_date,date_source,added,source,integrity,checked,queue_state,cloud_state,origin,camera,choice)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (digest,name,str(dest),size,kind,date.isoformat(),date_source,stamp(),source,"verified",stamp(),"local_only" if kind=="Sidecar" else "held","unverified",came,camera,"user" if hold else ""))
+                # An iPhone upload is decided in record_phone_item, once what the phone knows about it is stored.
+                if source!="iPhone":self._decide(c,digest)
                 st=dest.stat()
                 c.execute("INSERT OR REPLACE INTO index_checks VALUES(?,?,?,?,?)",(digest,str(dest),st.st_size,st.st_mtime_ns,st.st_ctime_ns))
             return "added"
+    # --- What may go to the Pixel, and so to Google Photos ----------------------------------
+    @staticmethod
+    def _decide(c,sha=None):
+        """Queue the owner's own camera captures and hold everything else. Never overrides a manual choice or a finished delivery."""
+        state=f"CASE WHEN {MINE} AND size<=CASE kind WHEN 'Video' THEN {GOOGLE_VIDEO_LIMIT} ELSE {GOOGLE_PHOTO_LIMIT} END THEN 'queued' ELSE 'held' END"
+        c.execute(f"""UPDATE media SET queue_state={state} WHERE choice='' AND origin!='' AND kind!='Sidecar'
+            AND queue_state IN ('queued','held') AND queue_state!={state}"""+(" AND sha=?" if sha else ""),(sha,) if sha else ())
+    def check_origins(self,progress=lambda *_:None,stop=lambda:False):
+        """Check files that were archived before the camera rule existed. Files on a missing drive are left for later."""
+        with self.db() as c:rows=[dict(x) for x in c.execute("""SELECT sha,path,kind,name,
+            EXISTS(SELECT 1 FROM phone_items i WHERE i.sha=media.sha) AND NOT EXISTS(SELECT 1 FROM phone_items i WHERE i.sha=media.sha AND i.resource NOT IN ('pairedVideo','fullSizePairedVideo')) live
+            FROM media WHERE origin='' AND kind!='Sidecar'""")]
+        done=0
+        for i in range(0,len(rows),100):
+            found=[]
+            for n,x in enumerate(rows[i:i+100],i+1):
+                if stop():break
+                progress(f"Checking which photos are yours: {n}/{len(rows)}")
+                try:came,camera=(LIVE,"") if x["live"] else read_origin(x["path"],x["kind"])
+                except OSError:continue
+                found.append((came,camera,x["sha"]))
+            with self.write_lock,self.db() as c:
+                c.executemany("UPDATE media SET origin=?,camera=? WHERE sha=? AND origin=''",found)
+                for x in found:self._decide(c,x[2])
+            done+=len(found)
+            if stop():break
+        if done:self.log(f"Checked where {done} existing files came from. Only your own camera photos and videos go to the Pixel.")
+        return done
+    def cameras(self):
+        """Every camera seen in the library. mine: 1 yes, 0 no, None not answered. on_phone: the iPhone app saw it being used."""
+        with self.db() as c:
+            return [dict(x) for x in c.execute(f"""SELECT m.camera model,COUNT(*) files,c.mine,
+              MAX(EXISTS(SELECT 1 FROM phone_items i WHERE i.sha=m.sha AND i.origin='{CAMERA}')) on_phone
+              FROM media m LEFT JOIN cameras c ON c.model=m.camera WHERE m.origin='{CAMERA}' GROUP BY m.camera ORDER BY files DESC,m.camera""")]
+    def set_camera(self,model,mine):
+        with self.write_lock,self.db() as c:
+            if not c.execute("SELECT 1 FROM media WHERE camera=? AND camera!='' LIMIT 1",(model,)).fetchone():raise ValueError("Unknown camera.")
+            c.execute("INSERT OR REPLACE INTO cameras VALUES(?,?)",(model,int(mine)));self._decide(c)
+            self.log(f"{model} is {'one of your cameras: its photos and videos go' if mine else 'not your camera: its photos and videos do not go'} to the Pixel.",c=c)
+    def choices(self,group=None,limit=61,offset=0):
+        """Files kept off the Pixel that the owner may send by hand, newest arrival first."""
+        where=f"queue_state='held' AND integrity='verified' AND kind IN ('Photo','Video') AND origin NOT IN ('','{LIVE}')"
+        groups={"camera":f"origin='{CAMERA}'","screenshot":f"origin='{SCREENSHOT}'","other":f"origin='{OTHER}'"}
+        if group is not None and group not in groups:raise ValueError("Invalid filter.")
+        with self.db() as c:
+            counts=dict(c.execute(f"SELECT origin,COUNT(*) FROM media WHERE {where} GROUP BY origin").fetchall())
+            rows=[dict(x) for x in c.execute(f"SELECT sha,name,size,kind,origin,camera,choice,queue_state,media_date FROM media WHERE {where}"+(f" AND {groups[group]}" if group else "")+" ORDER BY added DESC,media_date DESC,sha LIMIT ? OFFSET ?",(limit,offset))]
+        return {"counts":counts,"files":rows}
     def _mark(self,digest,path,state):
         with self.db() as c:
             c.execute("UPDATE media SET integrity=?,path=?,checked=? WHERE sha=?",(state,str(path),stamp(),digest))
@@ -373,7 +420,14 @@ class Engine:
         return result
     def record_phone_item(self,device,meta):
         with self.db() as c:
-            c.execute("INSERT OR IGNORE INTO phone_items VALUES(?,?,?,?,?,?)",(device,meta["asset_id"],meta["resource"],meta["sha"],meta["name"],stamp()))
+            c.execute("""INSERT INTO phone_items(device_id,asset_id,resource,sha,name,received,origin) VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(device_id,asset_id,resource,sha) DO UPDATE SET origin=excluded.origin WHERE excluded.origin NOT IN ('',phone_items.origin)""",
+                (device,meta["asset_id"],meta["resource"],meta["sha"],meta["name"],stamp(),meta.get("origin","")))
+            # An edited copy can lose its camera details; it comes from the same camera as its original.
+            c.execute(f"""UPDATE media SET origin='{CAMERA}',camera=(SELECT m.camera FROM phone_items i JOIN media m ON m.sha=i.sha WHERE i.device_id=? AND i.asset_id=? AND i.resource IN ('photo','video') AND m.origin='{CAMERA}' LIMIT 1)
+                WHERE sha=? AND origin='{OTHER}' AND EXISTS(SELECT 1 FROM phone_items i JOIN media m ON m.sha=i.sha WHERE i.device_id=? AND i.asset_id=? AND i.resource IN ('photo','video') AND m.origin='{CAMERA}')""",
+                (device,meta["asset_id"],meta["sha"],device,meta["asset_id"]))
+            self._decide(c,meta["sha"])
     def finish_upload(self,library,device,meta):
         part=self.part_path(library,meta["sha"]);sha=meta["sha"]
         if part.stat().st_size!=meta["size"]:raise ValueError("Upload is incomplete")
@@ -396,7 +450,7 @@ class Engine:
                     row=c.execute("SELECT m.path FROM phone_items i JOIN media m ON m.sha=i.sha WHERE i.device_id=? AND i.asset_id=? AND i.resource=? ORDER BY i.received DESC",(device,meta["asset_id"],other)).fetchone()
                 partner=row["path"] if row else None
             # The video half of a Live Photo stays on the PC: alone, Google Photos would show it as a stray clip.
-            result=self._commit(probe,self._folder(canonical(library),date),meta["name"],sha,meta["size"],date,source,"iPhone",meta["resource"] in ("pairedVideo","fullSizePairedVideo"),partner)
+            result=self._commit(probe,self._folder(canonical(library),date),meta["name"],sha,meta["size"],date,source,"iPhone",False,partner,meta["resource"] in ("pairedVideo","fullSizePairedVideo"))
         except BaseException:
             if probe.exists() and not part.exists():os.rename(probe,part)
             raise
@@ -506,12 +560,12 @@ class Engine:
         return len(files)
     def stats(self):
         with self.db() as c:
-            a=dict(c.execute("""SELECT count(*) count,coalesce(sum(size),0) bytes,
+            a=dict(c.execute(f"""SELECT count(*) count,coalesce(sum(size),0) bytes,
                 coalesce(sum(CASE WHEN kind='Photo' THEN 1 ELSE 0 END),0) photos,
                 coalesce(sum(CASE WHEN kind='Video' THEN 1 ELSE 0 END),0) videos,
                 coalesce(sum(CASE WHEN integrity='verified' THEN size ELSE 0 END),0) verified_bytes,
-                coalesce(sum(CASE WHEN queue_state='queued' AND integrity='verified' THEN size ELSE 0 END),0) pending_bytes,
-                coalesce(sum(CASE WHEN queue_state='queued' AND integrity='verified' THEN 1 ELSE 0 END),0) pending,
+                coalesce(sum(CASE WHEN {READY} THEN size ELSE 0 END),0) pending_bytes,
+                coalesce(sum(CASE WHEN {READY} THEN 1 ELSE 0 END),0) pending,
                 coalesce(sum(CASE WHEN queue_state='held' THEN 1 ELSE 0 END),0) held,
                 coalesce(sum(CASE WHEN integrity!='verified' THEN 1 ELSE 0 END),0) errors,
                 coalesce(sum(CASE WHEN cloud_state='user_confirmed' THEN size ELSE 0 END),0) confirmed
@@ -529,7 +583,7 @@ class Engine:
     def set_queue(self,hashes,state):
         if state not in ("queued","held"): raise ValueError("Bad queue state")
         with self.db() as c:
-            c.executemany("UPDATE media SET queue_state=? WHERE sha=? AND integrity='verified' AND queue_state IN ('queued','held','delivered')",[(state,x) for x in hashes])
+            c.executemany("UPDATE media SET queue_state=?,choice='user' WHERE sha=? AND integrity='verified' AND queue_state IN ('queued','held','delivered')",[(state,x) for x in hashes])
             self.log(f"Queue set to {state} for {len(hashes)} selected items.",c=c)
     def set_cloud(self,hashes,confirmed):
         with self.db() as c:
@@ -557,4 +611,4 @@ class Engine:
         with self.db() as c: return [dict(x) for x in c.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?",(limit,))]
     def queued_manifest(self):
         with self.db() as c:
-            return [dict(x) for x in c.execute("SELECT sha,name,size,kind,media_date FROM media WHERE queue_state='queued' AND integrity='verified' ORDER BY added,sha")]
+            return [dict(x) for x in c.execute(f"SELECT sha,name,size,kind,media_date FROM media WHERE {READY} ORDER BY added,sha")]

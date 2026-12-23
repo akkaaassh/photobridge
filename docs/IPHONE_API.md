@@ -19,12 +19,13 @@ Implemented in `gateway.py`; `tests/test_iphone.py` shows every call working.
 | `POST /v1/upload/begin` | one item | `{state, offset}`; if state is `upload`, send bytes from offset |
 | `PUT /v1/upload/<sha>` | raw bytes, headers `Upload-Offset` and `Content-Length` | `{state:"upload", offset}` or `{state:"archived", result, offset}` |
 
-**item** = `{sha, size, name, asset_id, resource, captured_at}`
+**item** = `{sha, size, name, asset_id, resource, captured_at, origin}`
 - `sha`: lowercase SHA-256 of the exact bytes being sent.
 - `name`: original filename with extension.
 - `asset_id`: `PHAsset.localIdentifier`.
 - `resource`: photo, video, pairedVideo, alternatePhoto, fullSizePhoto, fullSizeVideo, fullSizePairedVideo, adjustmentData, adjustmentBasePhoto, adjustmentBaseVideo, adjustmentBasePairedVideo.
 - `captured_at`: ISO 8601 with offset.
+- `origin`: optional. `camera` (joined the library right after it was taken), `screenshot` (also screen recordings) or `added` (AirDrop, downloads, other apps). Only the owner's own camera captures go to the Pixel; everything is archived. Any other value counts as `added`. Without it, the PC judges by the camera details in the file alone.
 
 **state**: `missing`, `archived` (verified on the PC), `on_pixel`, `confirmed` (the owner checked Google Photos).
 

@@ -1,4 +1,4 @@
-import hashlib,http.client,json,ssl,tempfile,threading,unittest
+import hashlib,http.client,json,socket,ssl,tempfile,threading,unittest
 from pathlib import Path
 from unittest.mock import patch
 from core import Engine,PARTS
@@ -7,7 +7,10 @@ from gateway import Gateway
 class IPhoneTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(ignore_cleanup_errors=True);self.root=Path(self.tmp.name);self.lib=self.root/"library";self.lib.mkdir()
-        self.e=Engine(self.root/"db.sqlite3");self.path=str(self.lib);self.g=Gateway(self.e,self.root/"id",lambda:self.path);self.g.start("127.0.0.1",0,test=True)
+        self.e=Engine(self.root/"db.sqlite3")
+        patcher=patch("core.read_origin",return_value=("camera","Test Phone"));patcher.start();self.addCleanup(patcher.stop)
+        with self.e.db() as c:c.execute("INSERT INTO cameras VALUES('Test Phone',1)")
+        self.path=str(self.lib);self.g=Gateway(self.e,self.root/"id",lambda:self.path);self.g.start("127.0.0.1",0,test=True)
         self.ctx=ssl.create_default_context(cafile=str(self.root/"id"/"gateway-cert.pem"));self.ctx.check_hostname=False
         self.token=self.pair("iphone","iphone-se-device-0001")
     def tearDown(self):self.g.stop();self.tmp.cleanup()
@@ -44,7 +47,7 @@ class IPhoneTests(unittest.TestCase):
         data=b"z"*3000000;x=self.item(data);self.begin(x)
         c=http.client.HTTPSConnection("127.0.0.1",self.g.port,context=self.ctx,timeout=5);c.putrequest("PUT","/v1/upload/"+x["sha"])
         for k,v in {"Authorization":"Bearer "+self.token,"Upload-Offset":"0","Content-Length":str(len(data))}.items():c.putheader(k,v)
-        c.endheaders();c.send(data[:1500000]);c.close()
+        c.endheaders();c.send(data[:1500000]);c.sock.shutdown(socket.SHUT_RDWR);c.close()
         import time;time.sleep(.5);off=self.begin(x)[1]["offset"];self.assertTrue(0<off<=1500000)
         self.assertEqual(self.put(x,data[off:],off)[1]["result"],"added")
     def test_mismatch_rejected_and_logged(self):

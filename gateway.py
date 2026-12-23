@@ -10,13 +10,14 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-from core import stamp, safe_name, MEDIA, SIDECARS, SHA_RE
+from core import stamp, safe_name, MEDIA, SIDECARS, SHA_RE, READY
 
 PORT=8765
 SHA=SHA_RE
 ROLES=("pixel","iphone")
 MAX_JSON=1024*1024
 MAX_FILE=200*1024**3
+ORIGINS=("camera","screenshot","added")
 RESOURCES={"photo","video","pairedVideo","alternatePhoto","fullSizePhoto","fullSizeVideo","fullSizePairedVideo","adjustmentData","adjustmentBasePhoto","adjustmentBaseVideo","adjustmentBasePairedVideo"}
 TAILSCALE=ipaddress.ip_network("100.64.0.0/10")
 LAN=[ipaddress.ip_network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16")]
@@ -211,7 +212,7 @@ class Gateway:
         return dict(running=self.server is not None,addresses=addresses(),phones=phones,tailscale=self.tail_host,host=self.host,port=self.port,device=device,delivered=delivered[0],delivered_bytes=delivered[1])
     def manifest(self):
         with self.engine.db() as c:
-            rows=c.execute("SELECT sha,name,size,kind,media_date FROM media WHERE queue_state='queued' AND integrity='verified' AND kind IN ('Photo','Video') ORDER BY size>5000000000,added,sha LIMIT 50").fetchall()
+            rows=c.execute(f"SELECT sha,name,size,kind,media_date FROM media WHERE {READY} ORDER BY size>5000000000,added,sha LIMIT 50").fetchall()
         result=[]
         for row in rows:
             x=dict(row);x["mime"]=MIME.get(Path(x["name"]).suffix.lower(),mimetypes.guess_type(x["name"])[0] or "application/octet-stream")
@@ -220,7 +221,7 @@ class Gateway:
     def entry(self,sha):
         if not SHA.fullmatch(sha):raise ValueError("Invalid identifier")
         with self.engine.db() as c:
-            row=c.execute("SELECT * FROM media WHERE sha=? AND queue_state='queued' AND integrity='verified' AND kind IN ('Photo','Video')",(sha,)).fetchone()
+            row=c.execute(f"SELECT * FROM media WHERE sha=? AND {READY}",(sha,)).fetchone()
         if not row:raise FileNotFoundError("Not available in queue")
         p=Path(row["path"])
         if not p.is_file() or p.stat().st_size!=row["size"]:raise FileNotFoundError("Archive copy unavailable or changed")
@@ -260,7 +261,10 @@ class Gateway:
         if x.get("captured_at"):
             captured=dt.datetime.fromisoformat(str(x["captured_at"]).replace("Z","+00:00"))
             if captured.tzinfo:captured=captured.astimezone().replace(tzinfo=None)
-        return dict(sha=sha,size=size,asset_id=asset,resource=resource,name=stem+ext,captured=captured)
+        # How the item got onto the phone, from app 0.7. A value this PC does not know must not pass as a camera photo.
+        origin=x.get("origin") or ""
+        if origin and origin not in ORIGINS:origin="added"
+        return dict(sha=sha,size=size,asset_id=asset,resource=resource,name=stem+ext,captured=captured,origin=origin)
     def check(self,device,data):
         items=data.get("items")
         if not isinstance(items,list) or not 0<len(items)<=500:raise ValueError("Send 1 to 500 items")

@@ -6,6 +6,8 @@ class ShortcutsTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);self.src=self.root/"incoming";self.src.mkdir();self.master=self.root/"archive"
         self.e=Engine(self.root/"database.sqlite");self.uploads,self.control=self.e.shortcut_dirs(self.src)
+        patcher=patch("core.read_origin",return_value=("camera","Test Phone"));patcher.start();self.addCleanup(patcher.stop)
+        with self.e.db() as c:c.execute("INSERT INTO cameras VALUES('Test Phone',1)")
     def tearDown(self):self.tmp.cleanup()
     def index(self):
         self.e.export_index(self.src)

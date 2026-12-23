@@ -1,5 +1,6 @@
 import datetime, os, sqlite3, tempfile, unittest, time
 from pathlib import Path
+from unittest.mock import patch
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from core import Engine,HEIF,file_date,hash_file,safe_name
@@ -11,6 +12,8 @@ class ArchiveTests(unittest.TestCase):
         self.src=self.root/"incoming";self.src.mkdir()
         self.master=self.root/"master";self.master.mkdir()
         self.e=Engine(self.root/"data"/"archive.sqlite3")
+        patcher=patch("core.read_origin",return_value=("camera","Test Phone"));patcher.start();self.addCleanup(patcher.stop)
+        with self.e.db() as c:c.execute("INSERT INTO cameras VALUES('Test Phone',1)")
     def tearDown(self):self.tmp.cleanup()
     def write(self,name,data=b"image data"):
         p=self.src/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(data);return p
@@ -100,7 +103,7 @@ class ArchiveTests(unittest.TestCase):
         self.write("old.jpg");self.scan();old=self.e.list_media()
         c=sqlite3.connect(self.e.db_path);c.executescript("PRAGMA user_version=0;DROP TABLE phone_items;");c.close()
         e=Engine(self.e.db_path);self.assertEqual(e.list_media(),old)
-        self.assertEqual(len(list((self.e.db_path.parent/"backups").glob("library-before-schema-2.sqlite3"))),1)
+        self.assertEqual(len(list((self.e.db_path.parent/"backups").glob("library-before-schema-3.sqlite3"))),1)
     def test_backups_rotate(self):
         folder=self.e.db_path.parent/"backups";folder.mkdir()
         for d in range(1,20):(folder/f"library-2026-01-{d:02d}.sqlite3").write_bytes(b"x")
