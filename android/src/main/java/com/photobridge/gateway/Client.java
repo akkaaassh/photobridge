@@ -24,7 +24,7 @@ final class Client {
         String[] a=h.split("\\.");int[] x=new int[4];for(int i=0;i<4;i++){x[i]=Integer.parseInt(a[i]);if(x[i]>255)return false;}
         return x[0]==10||x[0]==192&&x[1]==168||x[0]==172&&x[1]>=16&&x[1]<=31||x[0]==169&&x[1]==254;
     }
-    static URL base(String s)throws Exception {URL u=new URL(s);if(!"https".equals(u.getProtocol())||!lan(u.getHost())||u.getPort()<1||u.getPort()>65535||u.getUserInfo()!=null||u.getQuery()!=null||u.getRef()!=null||!(u.getPath().isEmpty()||u.getPath().equals("/")))throw new IOException("Invalid private PhotoBridge server address");return u;}
+    static URL base(String s)throws Exception {URL u=new URL(s);if(!"https".equals(u.getProtocol())||!lan(u.getHost())||u.getPort()<1||u.getPort()>65535||u.getUserInfo()!=null||u.getQuery()!=null||u.getRef()!=null||!(u.getPath().isEmpty()||u.getPath().equals("/")))throw new IOException("The code does not hold a home network address");return u;}
     boolean paired(){return prefs.contains("token");}
     String server(){return prefs.getString("server","");}
     void forget(){prefs.edit().remove("server").remove("pin").remove("token").apply();}
@@ -54,13 +54,14 @@ final class Client {
     }
     static String read(InputStream in,int max)throws IOException{if(in==null)return "";try(InputStream s=in;ByteArrayOutputStream b=new ByteArrayOutputStream()){byte[] a=new byte[8192];int n;while((n=s.read(a))!=-1){if(b.size()+n>max)throw new IOException("Response too large");b.write(a,0,n);}return b.toString("UTF-8");}}
     void pair(String code)throws Exception{
-        String[] p=code.trim().split("\\|",-1);if(p.length!=4||!p[0].equals("PB1")||!p[2].matches("[0-9a-f]{64}")||!p[3].matches("[A-Za-z0-9_-]{40,64}"))throw new IOException("Scan or paste a valid PhotoBridge QR code");
+        String[] p=code.trim().split("\\|",-1);if(p.length!=4||!p[0].equals("PB1")||!p[2].matches("[0-9a-f]{64}")||!p[3].matches("[A-Za-z0-9_-]{40,64}"))throw new IOException("That is not a Sandook pairing code for a Pixel. On the PC, open Devices, then Pair Pixel.");
         base(p[1]);JSONObject data=new JSONObject().put("device_id",id()).put("name",Build.MODEL).put("code",p[3]);
         JSONObject r=json(connect(p[1],p[2],"/v1/pair",null),data);String token=r.getString("token");if(!token.matches("[A-Za-z0-9_-]{40,64}"))throw new IOException("Invalid pairing response");
         prefs.edit().putString("server",p[1]).putString("pin",p[2]).putString("token",token).commit();
     }
-    HttpsURLConnection request(String path)throws Exception{if(!paired())throw new IOException("Pair the Pixel first");return connect(server(),prefs.getString("pin",""),path,prefs.getString("token",""));}
-    JSONObject heartbeat(long free,int battery)throws Exception{return json(request("/v1/heartbeat"),new JSONObject().put("free_bytes",free).put("battery",battery));}
+    HttpsURLConnection request(String path)throws Exception{if(!paired())throw new IOException("Pair this Pixel with your PC first");return connect(server(),prefs.getString("pin",""),path,prefs.getString("token",""));}
+    // "charging" is optional: a PC older than 0.8 ignores it.
+    JSONObject heartbeat(long free,int battery,boolean charging)throws Exception{return json(request("/v1/heartbeat"),new JSONObject().put("free_bytes",free).put("battery",battery).put("charging",charging));}
     JSONArray manifest()throws Exception{return json(request("/v1/manifest"),null).getJSONArray("files");}
     void receipt(String sha,long size)throws Exception{JSONObject r=json(request("/v1/receipt"),new JSONObject().put("sha",sha).put("size",size));if(!r.optBoolean("received"))throw new IOException("Receipt rejected");}
 }
