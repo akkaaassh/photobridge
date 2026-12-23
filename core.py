@@ -580,6 +580,26 @@ class Engine:
             sql+=" AND queue_state=?"; args.append(state)
         sql+=" ORDER BY media_date DESC,sha LIMIT ? OFFSET ?"; args.extend([limit,offset])
         with self.db() as c: return [dict(x) for x in c.execute(sql,args)]
+    def photos(self,show="all",group=None,query="",limit=121,offset=0):
+        """One page of the photo grid: today's arrivals first, then by capture date.
+        Sidecars and the motion half of Live Photos belong to another file, so they appear only in a search."""
+        views={"all":"1","video":"kind='Video'","pixel":READY,"held":"queue_state='held'","delivered":"queue_state='delivered'","problem":"integrity!='verified'"}
+        groups={"camera":f"origin='{CAMERA}'","screenshot":f"origin='{SCREENSHOT}'","other":f"origin='{OTHER}'"}
+        if show not in views or group is not None and group not in groups:raise ValueError("Invalid filter.")
+        base="1" if query or show=="problem" else f"kind!='Sidecar' AND origin!='{LIVE}'"
+        where=f"({views[show]}) AND {base} AND name LIKE ?";like="%"+query+"%"
+        with self.db() as c:
+            counts=dict(c.execute(f"SELECT origin,COUNT(*) FROM media WHERE {where} GROUP BY origin",(like,)).fetchall()) if show=="held" else {}
+            rows=[dict(x) for x in c.execute(f"""SELECT sha,name,size,kind,media_date,added,source,integrity,queue_state,cloud_state,origin,camera,choice,
+                ({READY}) ready, substr(added,1,10)=? fresh FROM media WHERE {where}"""+(f" AND {groups[group]}" if group else "")+" ORDER BY fresh DESC,media_date DESC,sha LIMIT ? OFFSET ?",(dt.date.today().isoformat(),like,limit,offset))]
+        return {"counts":counts,"files":rows}
+    def last_check(self):
+        """Result of the last full verification, read from the event log."""
+        with self.db() as c:x=c.execute("SELECT time,message FROM events WHERE message LIKE 'Verification: %' ORDER BY id DESC LIMIT 1").fetchone()
+        m=re.match(r"Verification: (\d+) passed, (\d+) failed",x["message"]) if x else None
+        return {"time":x["time"],"ok":int(m[1]),"bad":int(m[2]),"complete":"stopped" not in x["message"]} if m else None
+    def backups(self):
+        return sum(1 for _ in (self.db_path.parent/"backups").glob("library-*.sqlite3"))
     def set_queue(self,hashes,state):
         if state not in ("queued","held"): raise ValueError("Bad queue state")
         with self.db() as c:
@@ -592,9 +612,9 @@ class Engine:
             self.log(f"Cloud status changed manually for {len(hashes)} items.",c=c)
     def verify(self,progress=lambda *_:None,stop=lambda:False):
         with self.db() as c: rows=[dict(x) for x in c.execute("SELECT * FROM media")]
-        ok=bad=0
+        ok=bad=0;stopped=False
         for i,x in enumerate(rows):
-            if stop(): break
+            if stop(): stopped=True;break
             progress(f"Verifying {i+1}/{len(rows)}: {x['name']}")
             try: valid=Path(x["path"]).is_file() and hash_file(x["path"])==x["sha"]
             except OSError: valid=False
@@ -605,7 +625,7 @@ class Engine:
                     self.log("Missing or changed master: "+x["name"],"Error",c)
             if valid: ok+=1
             else: bad+=1
-        self.log(f"Verification: {ok} passed, {bad} failed.")
+        self.log(f"Verification: {ok} passed, {bad} failed."+(" It was stopped early." if stopped else ""))
         return ok,bad
     def events(self,limit=300):
         with self.db() as c: return [dict(x) for x in c.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?",(limit,))]

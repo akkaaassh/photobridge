@@ -7,6 +7,7 @@ import base64, io, re
 import updater
 from gateway import Gateway
 from ui_render import render_html
+from thumbs import Thumbs
 from core import Engine, canonical, overlap
 
 APP=Path(os.getenv("LOCALAPPDATA",str(Path.home()/".local/share")))/"PhotoBridge"
@@ -45,6 +46,14 @@ def system_dark():
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
             return winreg.QueryValueEx(k,"AppsUseLightTheme")[0]==0
     except OSError:return False
+def transparency():
+    """False when Windows' transparency effects are turned off."""
+    if os.name!="nt":return True
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            return winreg.QueryValueEx(k,"EnableTransparency")[0]!=0
+    except OSError:return True
 def startup(enabled):
     if os.name!="nt":raise RuntimeError("Startup registration is Windows-only.")
     import winreg
@@ -61,8 +70,8 @@ def startup(enabled):
             except FileNotFoundError:pass
 class Bridge:
     def __init__(self):
-        self._config=load_config();self._engine=Engine(APP/"library.sqlite3");self._gateway=Gateway(self._engine,APP/"gateway",lambda:self._config["library"])
-        self._stop=threading.Event();self._commands=queue.Queue();self._lock=threading.RLock()
+        self._config=load_config();self._engine=Engine(APP/"library.sqlite3");self._thumbs=Thumbs(self._engine,APP/"thumbs");self._gateway=Gateway(self._engine,APP/"gateway",lambda:self._config["library"],self._thumbs)
+        self._stop=threading.Event();self._cancel=threading.Event();self._task="";self._commands=queue.Queue();self._lock=threading.RLock()
         self._busy=False;self._updating=False;self._status="Ready";self._window=None;self._tray=None;self._exit_requested=False
         self._index_status={"count":0,"updated":None,"error":""};self._candidate=None;self._update_status="";self._update_progress=0;self._checking=False;self._worker_thread=threading.Thread(target=self._worker,daemon=True)
     def state(self):
@@ -71,29 +80,22 @@ class Bridge:
             try:
                 d=shutil.disk_usage(cfg["library"]);disk={"total":d.total,"used":d.used,"free":d.free}
             except OSError:pass
-        return dict(config=cfg,stats=s,disk=disk,busy=self._busy or self._updating,status=self._status,version=RELEASE["version"],system_dark=system_dark(),update_status=self._update_status,build=BUILD,update_candidate=self._candidate,update_progress=self._update_progress,update_checking=self._checking,cameras=self._engine.cameras(),update_installing=self._updating,gateway=self._gateway.status(),shortcuts=dict(self._index_status))
+        return dict(config=cfg,stats=s,disk=disk,busy=self._busy or self._updating,status=self._status,version=RELEASE["version"],system_dark=system_dark(),transparency=transparency(),task=self._task if self._busy else "",last_check=self._engine.last_check(),backups=self._engine.backups(),update_status=self._update_status,build=BUILD,update_candidate=self._candidate,update_progress=self._update_progress,update_checking=self._checking,cameras=self._engine.cameras(),update_installing=self._updating,gateway=self._gateway.status(),shortcuts=dict(self._index_status))
     def media(self,query="",state=None,offset=0):
         if state not in (None,"queued","held","delivered"):raise ValueError("Invalid filter.")
         return self._engine.list_media(str(query)[:250],state,limit=251,offset=max(0,int(offset)))
+    def photos(self,show="all",group=None,query="",offset=0,limit=120):
+        limit=max(1,min(500,int(limit)));x=self._engine.photos(show,group,str(query)[:250],limit+1,max(0,int(offset)))
+        x["more"]=len(x["files"])>limit;x["files"]=x["files"][:limit];return x
     def choices(self,group=None,offset=0):return self._engine.choices(group,limit=61,offset=max(0,int(offset)))
     def set_camera(self,model,mine):
         if not isinstance(model,str) or not isinstance(mine,bool):raise ValueError("Invalid value.")
         self._engine.set_camera(model,mine)
     def thumbs(self,hashes):
-        """Small previews for choosing photos. Made once and kept in the app folder, never in the library."""
-        folder=APP/"thumbs";folder.mkdir(exist_ok=True);out={}
+        """Previews for the photos on screen. Empty when no picture can be made."""
+        out={}
         for sha in self._hashes(hashes)[:12]:
-            cached=folder/(sha+".jpg")
-            try:
-                if not cached.is_file():
-                    x=self._entry(sha)
-                    if x["kind"]!="Photo":raise ValueError("No preview")
-                    from PIL import Image,ImageOps
-                    with Image.open(x["path"]) as im:
-                        im.draft("RGB",(640,640));im=ImageOps.exif_transpose(im);im.thumbnail((320,320))
-                        temp=folder/f"{sha}.{threading.get_ident()}.part";im.convert("RGB").save(temp,format="JPEG",quality=80);os.replace(temp,cached)
-                out[sha]="data:image/jpeg;base64,"+base64.b64encode(cached.read_bytes()).decode()
-            except Exception:out[sha]=""
+            raw=self._thumbs.get(sha);out[sha]="data:image/jpeg;base64,"+base64.b64encode(raw).decode() if raw else ""
         return out
     def activity(self):return self._engine.events()
     def gateway_start(self,host):
@@ -139,7 +141,11 @@ class Bridge:
     def _submit(self,task,*args):
         with self._lock:
             if self._busy or self._updating:raise ValueError("A backup or update is already running.")
-            self._busy=True;self._commands.put((task,args));self._status="Working…"
+            self._cancel.clear();self._busy=True;self._task=task;self._commands.put((task,args));self._status="Working…"
+    def stop_task(self):
+        """Stops a scan, import or check between files. Finished files stay archived."""
+        if self._busy:self._cancel.set();self._status="Stopping…"
+    def _halt(self):return self._stop.is_set() or self._cancel.is_set()
     def scan(self):
         if not self._config["source"] or not self._config["library"]:raise ValueError("Choose both backup folders in Settings first.")
         self._submit("scan",self._config["source"],self._config["library"])
@@ -165,9 +171,9 @@ class Bridge:
         x=self._entry(sha);x["thumbnail"]=""
         if x["kind"]=="Photo":
             try:
-                from PIL import Image
+                from PIL import Image,ImageOps
                 with Image.open(x["path"]) as im:
-                    im.thumbnail((600,300));buf=io.BytesIO();im.convert("RGB").save(buf,format="JPEG");x["thumbnail"]="data:image/jpeg;base64,"+base64.b64encode(buf.getvalue()).decode()
+                    im.draft("RGB",(1800,1800));im=ImageOps.exif_transpose(im);im.thumbnail((1500,1500));buf=io.BytesIO();im.convert("RGB").save(buf,format="JPEG",quality=85);x["thumbnail"]="data:image/jpeg;base64,"+base64.b64encode(buf.getvalue()).decode()
             except Exception:pass
         return x
     def open_location(self,kind,sha=None):
@@ -242,6 +248,14 @@ class Bridge:
                 # ES_CONTINUOUS, plus ES_SYSTEM_REQUIRED while wanted. The screen may still turn off.
                 ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(0x80000001 if want else 0x80000000))
             awake=want
+    def _previews(self):
+        """Fills in missing previews quietly, a little at a time, and only while nothing else is running."""
+        while not self._stop.wait(30):
+            try:
+                for sha in self._thumbs.missing():
+                    if self._stop.wait(.15) or self._busy or self._updating:break
+                    self._thumbs.get(sha)
+            except Exception as exc:self._engine.log_once("previews","Previews: "+str(exc),"Warning")
     def _maintain(self):
         self._engine.backup()
         if self._config["library"] and Path(self._config["library"]).is_dir():
@@ -261,26 +275,27 @@ class Bridge:
                         except Exception as exc:self._engine.log_once("maintain","Maintenance: "+str(exc),"Warning")
                     if not Path(cfg["source"]).is_dir() or not Path(cfg["library"]).is_dir():
                         self._status="Waiting for backup folders";continue
-                    self._busy=True;task,args="auto",(cfg["source"],cfg["library"])
+                    self._cancel.clear();self._busy=True;self._task="auto";task,args="auto",(cfg["source"],cfg["library"])
             try:
                 self._status="Scanning…" if task!="verify" else "Verifying…"
                 progress=lambda text:setattr(self,"_status",text)
                 if task=="verify":
-                    ok,bad=self._engine.verify(progress,self._stop.is_set);self._status=f"Verification: {ok} passed, {bad} failed."
+                    ok,bad=self._engine.verify(progress,self._halt);self._status=f"Verification: {ok} passed, {bad} failed."
                 else:
                     src,lib=args[:2]
-                    result=self._engine.scan(src,lib,"Import" if task=="import" else "Shortcuts" if self._config["shortcuts"] else "Resilio",bool(args[2]) if task=="import" else False,0 if task=="import" else 30,progress,self._stop.is_set)
+                    result=self._engine.scan(src,lib,"Import" if task=="import" else "Shortcuts" if self._config["shortcuts"] else "Resilio",bool(args[2]) if task=="import" else False,0 if task=="import" else 30,progress,self._halt)
                     if task!="import" and self._config["shortcuts"]:
-                        managed=self._engine.scan_shortcuts(src,lib,progress,self._stop.is_set)
+                        managed=self._engine.scan_shortcuts(src,lib,progress,self._halt)
                         for k in result:result[k]+=managed[k]
                     self._status=f"{result['added']} new · {result['duplicate']} duplicates · {result['waiting']} waiting · {result['errors']} errors"+(f" · {result['mismatch']} not matching, see Activity" if result['mismatch'] else "")+(f" · {result['repaired']} repaired" if result['repaired'] else "")
-                if self._config["shortcuts"] and self._config["source"] and not self._stop.is_set():
+                if self._config["shortcuts"] and self._config["source"] and not self._halt():
                     try:
-                        n=self._engine.export_index(self._config["source"],progress,self._stop.is_set)
+                        n=self._engine.export_index(self._config["source"],progress,self._halt)
                         self._index_status={"count":n,"updated":datetime.now().astimezone().isoformat(timespec="seconds"),"error":""}
                     except Exception as exc:
                         self._index_status={"count":0,"updated":None,"error":str(exc)}
                         self._engine.log("Shortcuts index: "+str(exc),"Error")
+                if self._cancel.is_set():self._status="Stopped"
             except Exception as exc:
                 self._engine.log(f"{task}: {exc}","Error");self._status="Error: "+str(exc)
             finally:
@@ -315,6 +330,7 @@ class Bridge:
             try:self._gateway.watch(self._config["gateway_host"])
             except Exception as exc:self._engine.log_once("gateway","Server could not start: "+str(exc))
         threading.Thread(target=self._watch,daemon=True,name="PhotoBridge watch").start()
+        threading.Thread(target=self._previews,daemon=True,name="PhotoBridge previews").start()
         if "--minimized" in sys.argv and self._tray:self._window.hide()
 
 def self_test():

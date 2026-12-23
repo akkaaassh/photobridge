@@ -10,6 +10,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
+from thumbs import Thumbs
 from core import stamp, safe_name, MEDIA, SIDECARS, SHA_RE, READY
 
 PORT=8765
@@ -100,7 +101,8 @@ class Announcer:
             zc.close()
 
 class Gateway:
-    def __init__(self,engine,folder,library=lambda:""):
+    def __init__(self,engine,folder,library=lambda:"",thumbs=None):
+        self.thumbs=thumbs or Thumbs(engine,Path(folder).parent/"thumbs")
         self.engine=engine;self.folder=Path(folder);self.lock=threading.RLock();self.library=library
         self.tailnet=None;self.tail_host="";self.announcer=Announcer();self.pair_role="pixel"
         self.uploads={};self.upload_locks={};self.active={}
@@ -110,6 +112,7 @@ class Gateway:
             have={r["name"] for r in c.execute("PRAGMA table_info(gateway_device)")}
             if "role" not in have:c.execute("ALTER TABLE gateway_device ADD COLUMN role TEXT NOT NULL DEFAULT 'pixel'")
             if "waiting" not in have:c.execute("ALTER TABLE gateway_device ADD COLUMN waiting INTEGER DEFAULT -1")
+            if "charging" not in have:c.execute("ALTER TABLE gateway_device ADD COLUMN charging INTEGER DEFAULT -1")
             c.execute("""CREATE TABLE IF NOT EXISTS gateway_receipt (sha TEXT PRIMARY KEY,device_id TEXT NOT NULL,received TEXT NOT NULL,bytes INTEGER NOT NULL)""")
     def start(self,host,port=PORT,test=False):
         if not private_ip(host,test):raise ValueError("Choose a private LAN IPv4 address.")
@@ -195,15 +198,23 @@ class Gateway:
     def summary(self,who):
         x={"protocol":1,"pending":self.engine.stats()["pending"]}
         if who["role"]=="iphone":
-            path=self.library();x.update(protocol=2,ready=bool(path and Path(path).is_dir()),hub=socket.gethostname()[:80],**self.engine.phone_stats(who["id"]))
+            path=self.library();x.update(protocol=2,ready=bool(path and Path(path).is_dir()),hub=socket.gethostname()[:80],**self.engine.phone_stats(who["id"]),stored=self._stored(),pixel=self._pixel())
         return x
+    # What the iPhone's Devices tab shows. Optional: older iPhone apps ignore both.
+    def _stored(self):
+        with self.engine.db() as c:return c.execute("SELECT COUNT(*) FROM media WHERE kind IN ('Photo','Video') AND origin!='live' AND integrity='verified'").fetchone()[0]
+    def _pixel(self):
+        with self.engine.db() as c:
+            x=c.execute("SELECT name,last_seen,free_bytes,battery,charging FROM gateway_device WHERE role='pixel'").fetchone()
+            n=c.execute("SELECT COUNT(*) FROM gateway_receipt").fetchone()[0]
+        return dict(name=x["name"],online=time.time()-x["last_seen"]<45,last_seen=int(x["last_seen"]),free_bytes=x["free_bytes"],battery=x["battery"],charging=x["charging"],delivered=n) if x else None
     def report(self,device,data):
-        free=int(data.get("free_bytes",0));battery=int(data.get("battery",-1));waiting=int(data.get("waiting",-1))
+        free=int(data.get("free_bytes",0));battery=int(data.get("battery",-1));waiting=int(data.get("waiting",-1));charging=data.get("charging");charging=int(charging) if isinstance(charging,bool) else -1
         if not 0<=free<2**62 or not -1<=battery<=100 or not -1<=waiting<10**9:raise ValueError("Invalid device report")
-        with self.engine.db() as c:c.execute("UPDATE gateway_device SET free_bytes=?,battery=?,waiting=? WHERE id=?",(free,battery,waiting,device))
+        with self.engine.db() as c:c.execute("UPDATE gateway_device SET free_bytes=?,battery=?,waiting=?,charging=? WHERE id=?",(free,battery,waiting,charging,device))
     def status(self):
         with self.engine.db() as c:
-            devices=[dict(x) for x in c.execute("SELECT id,name,last_seen,free_bytes,battery,waiting,role FROM gateway_device ORDER BY last_seen DESC")]
+            devices=[dict(x) for x in c.execute("SELECT id,name,last_seen,free_bytes,battery,waiting,charging,role FROM gateway_device ORDER BY last_seen DESC")]
             delivered=c.execute("SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM gateway_receipt").fetchone()
         for d in devices:d["online"]=bool(self.server and time.time()-d["last_seen"]<45)
         phones=[d for d in devices if d["role"]=="iphone"]
@@ -212,10 +223,13 @@ class Gateway:
         return dict(running=self.server is not None,addresses=addresses(),phones=phones,tailscale=self.tail_host,host=self.host,port=self.port,device=device,delivered=delivered[0],delivered_bytes=delivered[1])
     def manifest(self):
         with self.engine.db() as c:
-            rows=c.execute(f"SELECT sha,name,size,kind,media_date FROM media WHERE {READY} ORDER BY size>5000000000,added,sha LIMIT 50").fetchall()
+            rows=c.execute(f"""SELECT sha,name,size,kind,media_date,
+                EXISTS(SELECT 1 FROM phone_items i JOIN phone_items v ON v.device_id=i.device_id AND v.asset_id=i.asset_id AND v.resource IN ('pairedVideo','fullSizePairedVideo') WHERE i.sha=media.sha) live,
+                EXISTS(SELECT 1 FROM phone_items i WHERE i.sha=media.sha AND i.resource LIKE 'fullSize%') edited
+                FROM media WHERE {READY} ORDER BY size>5000000000,added,sha LIMIT 50""").fetchall()
         result=[]
         for row in rows:
-            x=dict(row);x["mime"]=MIME.get(Path(x["name"]).suffix.lower(),mimetypes.guess_type(x["name"])[0] or "application/octet-stream")
+            x=dict(row);x["live"]=bool(x["live"]);x["edited"]=bool(x["edited"]);x["mime"]=MIME.get(Path(x["name"]).suffix.lower(),mimetypes.guess_type(x["name"])[0] or "application/octet-stream")
             result.append(x)
         return {"files":result}
     def entry(self,sha):
@@ -346,6 +360,10 @@ class Handler(BaseHTTPRequestHandler):
             raise Forbidden("Not available to this device")
         if method=="GET" and path=="/v1/manifest":return self.send_json(200,g.manifest())
         if method=="POST" and path=="/v1/receipt":return self.send_json(200,g.receipt(device,self.body()))
+        if method=="GET" and path.startswith("/v1/thumb/"):
+            sha=g.entry(path.rsplit("/",1)[-1])["sha"];raw=g.thumbs.get(sha)
+            if not raw:raise FileNotFoundError("No preview for this file")
+            self.send_response(200);self.send_header("Content-Type","image/jpeg");self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw);return
         if method=="GET" and path.startswith("/v1/file/"):
             row=g.entry(path.rsplit("/",1)[-1]);size=row["size"];offset=0;range_header=self.headers.get("Range","")
             if range_header:

@@ -46,3 +46,13 @@ class GatewayTests(unittest.TestCase):
     def test_expired_code(self):
         code=self.g.pair_code().split('|')[3];self.g.pair_expiry=time.time()-1
         self.assertEqual(self.request('/v1/pair',{'device_id':'a-valid-test-device-1234','code':code})[0],401)
+    def test_pixel_gets_previews_of_offered_photos_only(self):
+        import io
+        from PIL import Image
+        b=io.BytesIO();Image.new("RGB",(900,600),"teal").save(b,"JPEG");(self.root/'incoming'/'real.jpg').write_bytes(b.getvalue())
+        self.engine.scan(self.root/'incoming',self.root/'master',settle=0);sha=hashlib.sha256(b.getvalue()).hexdigest();token=self.pair()
+        self.assertEqual(self.request('/v1/thumb/'+sha)[0],401)
+        status,raw,h=self.request('/v1/thumb/'+sha,token=token);self.assertEqual((status,h['Content-Type'],raw[:2]),(200,'image/jpeg',b'\xff\xd8'))
+        self.assertEqual(self.request('/v1/thumb/'+self.sha,token=token)[0],404)
+        self.engine.set_queue([sha],'held');self.assertEqual(self.request('/v1/thumb/'+sha,token=token)[0],404)
+        self.assertEqual(self.request('/v1/thumb/../x',token=token)[0],400)
