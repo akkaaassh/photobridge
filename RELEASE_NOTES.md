@@ -1,16 +1,19 @@
-PhotoBridge 0.7
+Sandook 0.8
 
-Only your own camera photos go to Google Photos
-- The Pixel now receives only photos and videos taken with cameras you confirm as yours: normal photos, the still of Live Photos, selfies, videos, slow motion, time-lapses and your edited copies.
-- Screenshots, screen recordings, downloads and photos from other people stay on this PC. Everything is still backed up here.
-- After updating, Home asks which cameras are yours. Nothing goes to the Pixel until you answer.
-- Files already waiting for the Pixel are checked first. Files already delivered are not recalled.
+PhotoBridge is now called Sandook
+- Same app, new name, new icon and a new look. Your photos, settings, database and paired phones all stay.
+- The desktop and Start menu shortcuts are renamed for you.
 
-New: Choose
-- See everything that was kept back, with previews. Select photos, such as ones friends sent by AirDrop, and send them to the Pixel.
+Five simple pages
+- Photos: everything in one grid, newest first. Choose Videos, For Pixel, PC only or On Pixel at the top. "PC only" replaces the old Choose page.
+- Devices: your iPhone, this PC and your Pixel, and pairing.
+- Storage: space used, a check of every file, and importing old photos.
+- Activity: what arrived and what needs attention.
+- Settings: folders, your own cameras, appearance and updates.
+- The bar at the top right always shows what is happening. Click it for every step.
 
-Good to know
-- Install iPhone app 0.7 as well. It tells this PC which photos were received later, so an AirDrop from a friend with the same iPhone model is kept back too.
-- Photos taken inside other apps often carry no camera details. They wait in Choose.
+Unchanged
+- Only photos from your own cameras go to the Pixel by themselves. Everything else waits in "PC only" until you send it.
+- Sandook never deletes a photo, and never says Google Photos is done. Check there yourself.
 
-Your settings, database, library and pairings are kept. The database is backed up before the update.
+Your phones keep working with their current app version.

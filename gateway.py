@@ -124,7 +124,7 @@ class Gateway:
             self._ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);self._ctx.minimum_version=ssl.TLSVersion.TLSv1_2;self._ctx.load_cert_chain(cert,key)
             server=self._listen(host,port)
             self.server=server;self.host=host;self.port=server.server_port;self.loopback=test
-            self.engine.log("PhotoBridge server listening on "+host+":"+str(self.port))
+            self.engine.log("Connected to the home network at "+host+":"+str(self.port))
             if not test:self.announcer.start(host,self.port,self.fingerprint);self._tailscale()
     def _listen(self,host,port):
         server=Server((host,port),Handler);server.context=self._ctx;server.gateway=self
@@ -259,7 +259,7 @@ class Gateway:
     # --- iPhone uploads -----------------------------------------------------------------
     def _library(self):
         path=self.library()
-        if not path:raise Unavailable("Choose a master library in PhotoBridge on the PC first.")
+        if not path:raise Unavailable("Choose a master library in Sandook on the PC first.")
         if not Path(path).is_dir():raise Unavailable("The master library drive is not available on the PC.")
         return path
     @staticmethod

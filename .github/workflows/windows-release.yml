@@ -1,12 +1,13 @@
 name: Windows release
 on:
   push:
-    branches: [main]
+    # Pushes to sandook are tested and built only. Just main publishes an update.
+    branches: [main, sandook]
     paths-ignore: ['ios/**', 'docs/**', 'tools/**']
 permissions:
   contents: write
 concurrency:
-  group: photobridge-windows-release
+  group: photobridge-windows-release-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
@@ -23,14 +24,18 @@ jobs:
           $cfg = Get-Content release_config.json -Raw | ConvertFrom-Json
           @{version=$cfg.version;build=[int]$env:GITHUB_RUN_NUMBER;repository=$env:GITHUB_REPOSITORY.ToLower()} | ConvertTo-Json -Compress | Set-Content -Encoding utf8NoBOM release_config.json
       - name: Test and install dependencies
+        shell: pwsh
         run: |
           python -m pip install -r requirements-build.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed' }
           python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
           node tests/ui_smoke.js
+          if ($LASTEXITCODE -ne 0) { throw 'Screen test failed' }
       - name: Build desktop executable
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --clean --windowed --onedir --name PhotoBridge --icon assets/PhotoBridge.ico --add-data "assets;assets" --add-data "ui;ui" --add-data "release_config.json;." --add-data "apply_update.ps1;." --collect-all webview --collect-all pillow_heif --collect-submodules zeroconf --hidden-import pystray._win32 app.py
+          python -m PyInstaller --noconfirm --clean --windowed --onedir --name PhotoBridge --icon assets/Sandook.ico --add-data "assets;assets" --add-data "ui;ui" --add-data "release_config.json;." --add-data "apply_update.ps1;." --collect-all webview --collect-all pillow_heif --collect-submodules zeroconf --hidden-import pystray._win32 app.py
           if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
       - name: Self-test the packaged app
         shell: pwsh
@@ -64,22 +69,28 @@ jobs:
           $data = Join-Path $env:LOCALAPPDATA 'PhotoBridge'
           New-Item -ItemType Directory -Path $data -Force | Out-Null
           'preserve' | Set-Content (Join-Path $data 'ci-sentinel.txt')
+          $links = @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')) | Where-Object { $_ -and (Test-Path $_) }
+          foreach ($dir in $links) { 'old' | Set-Content (Join-Path $dir 'PhotoBridge.lnk') }
           $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
           Write-Host "Install exit=$($p.ExitCode) appExists=$(Test-Path (Join-Path $app 'PhotoBridge.exe'))"
           if (Test-Path (Join-Path $env:TEMP 'PhotoBridge-install.log')) { Get-Content (Join-Path $env:TEMP 'PhotoBridge-install.log') } else { Write-Host 'Installer log missing' }
           if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $app 'PhotoBridge.exe'))) { throw 'Silent installation failed' }
+          foreach ($dir in $links) { if (-not (Test-Path (Join-Path $dir 'Sandook.lnk')) -or (Test-Path (Join-Path $dir 'PhotoBridge.lnk'))) { throw "Shortcut rename failed in $dir" } }
+          if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PhotoBridge').DisplayName -ne 'Sandook') { throw 'Installed apps name is wrong' }
           $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
           Get-Content (Join-Path $env:TEMP 'PhotoBridge-install.log') -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { throw 'Silent reinstall failed' }
           $p = Start-Process -FilePath (Join-Path $app 'Uninstall.exe') -ArgumentList '/S' -PassThru -Wait
           Get-Content (Join-Path $env:TEMP 'PhotoBridge-install.log') -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0 -or (Test-Path $app) -or -not (Test-Path (Join-Path $data 'ci-sentinel.txt'))) { throw 'Uninstall/preservation smoke test failed' }
+          foreach ($dir in $links) { if (Test-Path (Join-Path $dir 'Sandook.lnk')) { throw "Shortcut left behind in $dir" } }
       - name: Publish installer
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: build-${{ github.run_number }}
           target_commitish: ${{ github.sha }}
-          name: PhotoBridge Windows build-${{ github.run_number }}
+          name: Sandook for Windows build-${{ github.run_number }}
           make_latest: true
           body_path: RELEASE_NOTES.md
           fail_on_unmatched_files: true

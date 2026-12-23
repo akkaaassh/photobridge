@@ -13,8 +13,8 @@ $success=$false
 try {
     Log "Starting update to build-$TargetBuild; waiting for PID $WaitPid"
     $proc=Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
-    if ($proc -and -not $proc.WaitForExit(120000)) { throw 'PhotoBridge did not exit. No installer was run.' }
-    if (Get-Process -Name PhotoBridge -ErrorAction SilentlyContinue) { throw 'Another PhotoBridge instance is running.' }
+    if ($proc -and -not $proc.WaitForExit(120000)) { throw 'Sandook did not exit. No installer was run.' }
+    if (Get-Process -Name PhotoBridge -ErrorAction SilentlyContinue) { throw 'Another Sandook window is running.' }
     if ((Get-Item -LiteralPath $Installer).Length -lt 102400) { throw 'Installer too small' }
     if ((File-SHA256 $Installer) -ne $Digest) { throw 'Installer checksum changed' }
     Log 'Checksum rechecked. Starting silent installer /S'
@@ -23,7 +23,7 @@ try {
     if ($p.ExitCode -ne 0) { throw "Installer failed with code $($p.ExitCode)." }
     $cfg=Get-Content -LiteralPath (Join-Path (Split-Path $exe) '_internal\release_config.json') -Raw | ConvertFrom-Json
     if ([int]$cfg.build -ne $TargetBuild -or -not (Test-Path -LiteralPath $exe)) { throw 'Installed build does not match expected build.' }
-    Log 'Installed build verified. Relaunching PhotoBridge.'
+    Log 'Installed build verified. Relaunching Sandook.'
     Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe)
     $success=$true
     Log 'Relaunch requested successfully.'
@@ -32,7 +32,7 @@ try {
     if (-not (Get-Process -Name PhotoBridge -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $exe)) {
         try { Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe); Log 'Previous/current installed app relaunched' } catch { Log "Relaunch failed: $_" }
     }
-    try { Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show("PhotoBridge update failed. Details: $log",'PhotoBridge') | Out-Null } catch {}
+    try { Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show("Sandook update failed. Details: $log",'Sandook') | Out-Null } catch {}
 } finally {
     if ($success) { try { Remove-Item -LiteralPath $Installer -Force; Log 'Downloaded installer removed' } catch { Log "Installer cleanup deferred: $_" } }
 }

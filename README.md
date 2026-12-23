@@ -1,4 +1,16 @@
-# PhotoBridge for Windows — v0.2.0 (Windows-first technical preview)
+# Sandook for Windows
+
+Sandook (formerly PhotoBridge) keeps your iPhone photos on your own PC and passes your own camera photos on to a Pixel, which uploads them to Google Photos. Everything stays on your home network. The iPhone app is in `ios/`, the Android app in `android/`.
+
+The name changed in version 0.8. Folders, the program file, pairing codes and settings still use the old name inside, so nothing has to be set up again.
+
+- **Install:** download the newest installer from this repository's Releases page. After that, use Settings → Updates.
+- **Set up:** in Settings, choose the library folder. In Devices, turn on "Connect to my phones" and pair each phone.
+- **What goes to Google Photos:** only photos and videos from cameras you turn on in Settings. Everything else waits under Photos → PC only.
+
+The sections below describe earlier versions and the inner workings.
+
+## Earlier: v0.2.0
 
 A private, local desktop archive for your iPhone's Resilio camera backup. No Google account credentials are requested; no cloud server or Android connection is opened by this version.
 
@@ -32,7 +44,7 @@ Official Resilio camera backup guide: https://help.resilio.com/hc/en-us/articles
 
 ## What's implemented
 
-- Light, Dark and System themes with the transparent Golden Gate painting icon, bundled Inter font, rounded controls, and a WebView2 HTML/CSS desktop interface.
+- Light, Dark and System themes with the transparent Golden Gate painting icon, bundled Figtree font, rounded controls, and a WebView2 HTML/CSS desktop interface.
 - Real live local metrics and Resilio folder monitoring, plus a permanent independent archive.
 - Exact SHA-256 deduplication, staged copies, verification before indexing, no overwriting originals, no deletion of source or master files.
 - SQLite database in `%LOCALAPPDATA%\PhotoBridge\library.sqlite3`, with persisted queue, source observations, integrity and activity records.
@@ -53,7 +65,7 @@ The app keeps its settings and DB in `%LOCALAPPDATA%\PhotoBridge`; back up this 
 - core.py — local archive, SQLite, queue/integrity API.
 - tests/test_core.py — repeatable engine and updater tests.
 - Install.ps1 — user-local Windows setup and packaging script.
-- assets — transparent selected icon, Windows icon derivatives and bundled Inter fonts.
+- assets — transparent selected icon, Windows icon derivatives and bundled Figtree fonts.
 
 Developers with Python 3.12: `python -m unittest discover -s tests -v` runs the archive tests. For source launch, install Pillow, pystray and pywebview and then `python app.py`. The install script makes an independent EXE for normal use.
 

@@ -43,7 +43,7 @@ def release_candidate(rel,repo,current):
         if type(size)!=int or not MIN_SIZE<=size<=MAX_SIZE or not re.fullmatch(r"sha256:[a-fA-F0-9]{64}",digest):continue
         validate_url(url,ASSET_HOSTS)
         result.append(dict(build=build,version=f"build-{build}",tag=tag,url=url,digest=digest[7:].lower(),size=size,notes=str(rel.get("body") or "")[:12000]))
-    if len(result)!=1:raise ValueError("New build has no unique verified PhotoBridge installer. Wait for GitHub to finish publishing.")
+    if len(result)!=1:raise ValueError("New build has no unique verified Sandook installer. Wait for GitHub to finish publishing.")
     return result[0]
 def read_json(response):
     raw=response.read(4*1024*1024+1)
@@ -93,6 +93,6 @@ def launch_install(stage,installer,helper,build,digest):
     if os.name!="nt" or not getattr(sys,"frozen",False):raise RuntimeError("Install updates from the packaged Windows application.")
     current=Path(sys.executable).resolve()
     expected=Path(os.environ["LOCALAPPDATA"])/"Programs"/"PhotoBridge"/"PhotoBridge.exe"
-    if current!=expected.resolve():raise RuntimeError("Install PhotoBridge in its standard user folder first.")
+    if current!=expected.resolve():raise RuntimeError("Install Sandook in its standard user folder first.")
     script=Path(stage)/"apply_update.ps1";shutil.copyfile(helper,script)
     subprocess.Popen(["powershell.exe","-NoProfile","-NonInteractive","-WindowStyle","Hidden","-ExecutionPolicy","Bypass","-File",str(script),"-WaitPid",str(os.getpid()),"-Installer",str(installer),"-TargetBuild",str(build),"-Digest",digest],cwd=str(stage),creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)|getattr(subprocess,"CREATE_NEW_PROCESS_GROUP",0),stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,close_fds=True)

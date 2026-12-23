@@ -9,7 +9,7 @@ $manifest='photobridge-install-manifest.json'
 function Log($s) { Add-Content -LiteralPath $logs -Value ("{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date),$s) }
 function Report($s){Log $s; Write-Host $s}
 function Guard {
-  if (Get-Process -Name PhotoBridge -ErrorAction SilentlyContinue) { throw 'Exit PhotoBridge from the system tray first.' }
+  if (Get-Process -Name PhotoBridge -ErrorAction SilentlyContinue) { throw 'Exit Sandook from its icon near the clock first.' }
   if (Test-Path -LiteralPath $install) {
     if ((Get-Item -LiteralPath $install -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Installation directory is a link; refusing to modify it.' }
   }
@@ -69,7 +69,9 @@ function Make-Shortcuts {
   $shell=New-Object -ComObject WScript.Shell
   foreach($dir in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){
     if($dir -and (Test-Path -LiteralPath $dir)){
-      $s=$shell.CreateShortcut((Join-Path $dir 'PhotoBridge.lnk'));$s.TargetPath=$exe;$s.WorkingDirectory=$install;$s.IconLocation="$exe,0";$s.Save()
+      $s=$shell.CreateShortcut((Join-Path $dir 'Sandook.lnk'));$s.TargetPath=$exe;$s.WorkingDirectory=$install;$s.IconLocation="$exe,0";$s.Save()
+      # The app was called PhotoBridge. Its old shortcut goes only once the new one exists.
+      Remove-Item -LiteralPath (Join-Path $dir 'PhotoBridge.lnk') -ErrorAction SilentlyContinue
     }
   }
 }
@@ -83,7 +85,7 @@ try {
       Remove-Managed $old
     }
     foreach($dir in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){
-      if($dir){Remove-Item -LiteralPath (Join-Path $dir 'PhotoBridge.lnk') -ErrorAction SilentlyContinue}
+      if($dir){foreach($name in @('Sandook.lnk','PhotoBridge.lnk')){Remove-Item -LiteralPath (Join-Path $dir $name) -ErrorAction SilentlyContinue}}
     }
     Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name PhotoBridge -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $reg -ErrorAction SilentlyContinue
@@ -93,7 +95,7 @@ try {
   if([int]$cfg.build -ne $TargetBuild -or -not (Test-Path -LiteralPath (Join-Path $Payload 'PhotoBridge.exe')) -or -not (Test-Path -LiteralPath (Join-Path $Payload 'Uninstall.exe'))){ throw 'Installer payload invalid' }
   if(Test-Path -LiteralPath (Join-Path $install '_internal\release_config.json')){
     $current=Get-Content -LiteralPath (Join-Path $install '_internal\release_config.json') -Raw | ConvertFrom-Json
-    if([int]$current.build -gt $TargetBuild){throw 'Refusing to downgrade installed PhotoBridge build.'}
+    if([int]$current.build -gt $TargetBuild){throw 'Refusing to downgrade the installed Sandook build.'}
   }
   New-Item -ItemType Directory -Path $programs -Force | Out-Null
   $stage=Join-Path $programs ('PhotoBridge-new-'+[Guid]::NewGuid().ToString('N'))
@@ -109,7 +111,7 @@ try {
   catch {if($old -and -not (Test-Path -LiteralPath $install)){Move-Item -LiteralPath $old -Destination $install};throw}
   try {
     New-Item -Path $reg -Force | Out-Null
-    $metadata=@{DisplayName='PhotoBridge';DisplayVersion="build-$TargetBuild";Publisher='PhotoBridge';InstallLocation=$install;DisplayIcon=(Join-Path $install 'PhotoBridge.exe');UninstallString=('"' + (Join-Path $install 'Uninstall.exe') + '"');QuietUninstallString=('"' + (Join-Path $install 'Uninstall.exe') + '" /S')}
+    $metadata=@{DisplayName='Sandook';DisplayVersion="build-$TargetBuild";Publisher='Sandook';InstallLocation=$install;DisplayIcon=(Join-Path $install 'PhotoBridge.exe');UninstallString=('"' + (Join-Path $install 'Uninstall.exe') + '"');QuietUninstallString=('"' + (Join-Path $install 'Uninstall.exe') + '" /S')}
     foreach($key in $metadata.Keys){New-ItemProperty -Path $reg -Name $key -Value $metadata[$key] -PropertyType String -Force | Out-Null}
     New-ItemProperty -Path $reg -Name NoModify -PropertyType DWord -Value 1 -Force|Out-Null
     New-ItemProperty -Path $reg -Name NoRepair -PropertyType DWord -Value 1 -Force|Out-Null

@@ -18,8 +18,8 @@ function Check-Native($message) {
     if ($LASTEXITCODE -ne 0) { throw "$message (exit code $LASTEXITCODE)." }
 }
 try {
-    if (Get-Process PhotoBridge -ErrorAction SilentlyContinue) { throw 'Exit PhotoBridge from the system tray before installing an update.' }
-    Write-Host 'PhotoBridge | Windows installation' -ForegroundColor Cyan
+    if (Get-Process PhotoBridge -ErrorAction SilentlyContinue) { throw 'Exit Sandook from its icon near the clock before installing an update.' }
+    Write-Host 'Sandook | Windows installation' -ForegroundColor Cyan
     $python = Find-Python
     if (-not $python) {
         if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { throw 'Windows Package Manager (winget) is required for automatic Python setup. Install or update App Installer from Microsoft Store, then retry.' }
@@ -37,9 +37,9 @@ try {
     $venvPython = Join-Path $work 'venv\Scripts\python.exe'
     & $venvPython -m pip install --disable-pip-version-check -r (Join-Path $PSScriptRoot 'requirements-build.txt')
     Check-Native 'Dependency installation failed'
-    Write-Host 'Building PhotoBridge.exe. This can take a few minutes...'
+    Write-Host 'Building Sandook. This can take a few minutes...'
     $assets = Join-Path $PSScriptRoot 'assets'
-    & $venvPython -m PyInstaller --noconfirm --clean --windowed --onedir --name PhotoBridge --icon (Join-Path $assets 'PhotoBridge.ico') --add-data "$assets;assets" --add-data "$(Join-Path $PSScriptRoot 'ui');ui" --add-data "$(Join-Path $PSScriptRoot 'release_config.json');." --add-data "$(Join-Path $PSScriptRoot 'apply_update.ps1');." --collect-all webview --collect-all pillow_heif --collect-submodules zeroconf --hidden-import pystray._win32 --distpath (Join-Path $work 'dist') --workpath (Join-Path $work 'build') --specpath $work (Join-Path $PSScriptRoot 'app.py')
+    & $venvPython -m PyInstaller --noconfirm --clean --windowed --onedir --name PhotoBridge --icon (Join-Path $assets 'Sandook.ico') --add-data "$assets;assets" --add-data "$(Join-Path $PSScriptRoot 'ui');ui" --add-data "$(Join-Path $PSScriptRoot 'release_config.json');." --add-data "$(Join-Path $PSScriptRoot 'apply_update.ps1');." --collect-all webview --collect-all pillow_heif --collect-submodules zeroconf --hidden-import pystray._win32 --distpath (Join-Path $work 'dist') --workpath (Join-Path $work 'build') --specpath $work (Join-Path $PSScriptRoot 'app.py')
     Check-Native 'Executable build failed'
     $built = Join-Path $work 'dist\PhotoBridge'
     if (-not (Test-Path (Join-Path $built 'PhotoBridge.exe'))) { throw 'The executable was not created.' }
@@ -61,11 +61,12 @@ try {
     $startMenu = [Environment]::GetFolderPath('Programs')
     foreach ($dir in @($desktop,$startMenu)) {
         if ($dir -and (Test-Path $dir)) {
-            $shortcut = $shell.CreateShortcut((Join-Path $dir 'PhotoBridge.lnk'))
+            $shortcut = $shell.CreateShortcut((Join-Path $dir 'Sandook.lnk'))
             $shortcut.TargetPath = $exe
             $shortcut.WorkingDirectory = $install
             $shortcut.IconLocation = "$exe,0"
             $shortcut.Save()
+            Remove-Item -LiteralPath (Join-Path $dir 'PhotoBridge.lnk') -ErrorAction SilentlyContinue
         }
     }
     # Only remove the randomly generated build directory created by this installer.

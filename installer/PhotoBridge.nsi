@@ -6,21 +6,21 @@ Unicode True
 !ifndef OUTFILE
   !define OUTFILE "PhotoBridge-Windows-Setup-build-${BUILD}.exe"
 !endif
-Name "PhotoBridge"
+Name "Sandook"
 OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\PhotoBridge"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 ShowInstDetails show
-!define MUI_ICON "assets\PhotoBridge.ico"
-!define MUI_UNICON "assets\PhotoBridge.ico"
+!define MUI_ICON "assets\Sandook.ico"
+!define MUI_UNICON "assets\Sandook.ico"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
-Section "PhotoBridge"
+Section "Sandook"
   InitPluginsDir
   SetOutPath "$PLUGINSDIR\payload"
   File /r "dist\PhotoBridge\*"
@@ -42,6 +42,6 @@ Section "Uninstall"
   ExecWait 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\install_payload.ps1" -Uninstall' $0
   StrCmp $0 0 done
   SetErrorLevel 1
-  Abort "Uninstall failed. Exit PhotoBridge first; see %TEMP%\PhotoBridge-install.log."
+  Abort "Uninstall failed. Exit Sandook first; see %TEMP%\PhotoBridge-install.log."
   done:
 SectionEnd

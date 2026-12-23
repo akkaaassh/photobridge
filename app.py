@@ -1,4 +1,4 @@
-"""PhotoBridge desktop shell — bundled HTML interface, existing SQLite archive."""
+"""Sandook (formerly PhotoBridge) desktop shell — bundled HTML interface, existing SQLite archive."""
 from __future__ import annotations
 import json, os, sys, threading, queue, time, subprocess, shutil
 from datetime import datetime
@@ -81,6 +81,7 @@ class Bridge:
                 d=shutil.disk_usage(cfg["library"]);disk={"total":d.total,"used":d.used,"free":d.free}
             except OSError:pass
         return dict(config=cfg,stats=s,disk=disk,busy=self._busy or self._updating,status=self._status,version=RELEASE["version"],system_dark=system_dark(),transparency=transparency(),task=self._task if self._busy else "",last_check=self._engine.last_check(),backups=self._engine.backups(),update_status=self._update_status,build=BUILD,update_candidate=self._candidate,update_progress=self._update_progress,update_checking=self._checking,cameras=self._engine.cameras(),update_installing=self._updating,gateway=self._gateway.status(),shortcuts=dict(self._index_status))
+    def _dark(self):return self._config["theme"]=="Dark" or self._config["theme"]=="System" and system_dark()
     def media(self,query="",state=None,offset=0):
         if state not in (None,"queued","held","delivered"):raise ValueError("Invalid filter.")
         return self._engine.list_media(str(query)[:250],state,limit=251,offset=max(0,int(offset)))
@@ -224,7 +225,7 @@ class Bridge:
                 self._update_progress=n/total;self._update_status=f"Downloading installer · {n*100//total}%"
             stage,installer=updater.download(latest,repo,progress)
             self._engine.backup(f"before-build-{latest['build']}")
-            self._update_status="Installer verified. Closing PhotoBridge for update…"
+            self._update_status="Installer verified. Closing Sandook for the update…"
             updater.launch_install(stage,installer,ROOT/"apply_update.ps1",latest["build"],latest["digest"])
             timer=threading.Timer(0.8,self._quit);timer.daemon=True;timer.start()
             return True
@@ -305,9 +306,9 @@ class Bridge:
         try:
             import pystray
             from PIL import Image
-            self._tray=pystray.Icon("PhotoBridge",Image.open(ASSETS/"icon-small.png"),"PhotoBridge",menu=pystray.Menu(
-                pystray.MenuItem("Open PhotoBridge",lambda *_:self._window.show(),default=True),
-                pystray.MenuItem("Scan now",lambda *_:self._tray_scan()),
+            self._tray=pystray.Icon("PhotoBridge",Image.open(ASSETS/"icon-small.png"),"Sandook",menu=pystray.Menu(
+                pystray.MenuItem("Open Sandook",lambda *_:self._window.show(),default=True),
+                pystray.MenuItem("Check for photos now",lambda *_:self._tray_scan()),
                 pystray.MenuItem("Exit",lambda *_:self._quit())))
             threading.Thread(target=self._tray.run,daemon=True).start()
         except Exception:self._tray=None
@@ -323,7 +324,7 @@ class Bridge:
         if self._tray:self._tray.stop()
         if self._window:self._window.destroy()
     def _start(self):
-        self._engine.log("PhotoBridge started.")
+        self._engine.log("Sandook started.")
         self._worker_thread.start();self._start_tray()
         timer=threading.Timer(20,self._auto_update_check);timer.daemon=True;timer.start()
         if self._config.get("gateway_enabled") and self._config.get("gateway_host"):
@@ -348,6 +349,8 @@ def self_test():
         (d/"in").mkdir();(d/"in"/"IMG_1.HEIC").write_bytes((d/"a.heic").read_bytes())
         e=Engine(d/"t.sqlite3");e.scan(d/"in",d/"lib",settle=0)
         if not (d/"lib"/"2020"/"02"/"IMG_1.HEIC").is_file():raise RuntimeError("Archive failed")
+        sha=e.photos()["files"][0]["sha"]
+        if not Thumbs(e,d/"thumbs").get(sha):raise RuntimeError("HEIC preview failed")
         g=Gateway(e,d/"id",lambda:str(d/"lib"));g.start("127.0.0.1",0,test=True);g.pair_code("iphone");g.stop();e.backup()
     render_html(ROOT)
 
@@ -366,10 +369,10 @@ def main():
         k.CreateMutexW.restype=ctypes.c_void_p
         mutex=k.CreateMutexW(None,False,"Local\\PhotoBridgeDesktopV1")
         if ctypes.get_last_error()==183:
-            ctypes.windll.user32.MessageBoxW(None,"PhotoBridge is already running. Open it from the system tray.","PhotoBridge",0);return
+            ctypes.windll.user32.MessageBoxW(None,"Sandook is already running. Open it from its icon near the clock.","Sandook",0);return
     app=Bridge()
     # A strictly self-contained local document; no remote site gets access to the Python bridge.
-    app._window=webview.create_window("PhotoBridge",html=render_html(ROOT),js_api=app,width=1110,height=760,min_size=(850,600),background_color="#20231f",text_select=True)
+    app._window=webview.create_window("Sandook",html=render_html(ROOT),js_api=app,width=1110,height=760,min_size=(850,600),background_color="#121110" if app._dark() else "#FFFFFF",text_select=True)
     app._window.events.closing+=app._closing
     try:webview.start(app._start,gui="edgechromium" if os.name=="nt" else None,debug=False,private_mode=True)
     finally:

@@ -9,5 +9,5 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo PhotoBridge is installed. Use the Start menu or desktop shortcut.
+echo Sandook is installed. Use the Start menu or desktop shortcut.
 pause
