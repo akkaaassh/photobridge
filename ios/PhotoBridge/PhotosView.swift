@@ -1,6 +1,9 @@
 import Photos
 import SwiftUI
 
+/// The photo that is open. Own type on purpose: making PHAsset itself Identifiable stops the app when a second page presents one.
+struct Shown: Identifiable { let asset: PHAsset; var id: String { asset.localIdentifier } }
+
 struct PhotosView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var still
@@ -8,7 +11,7 @@ struct PhotosView: View {
     @State private var scrolled = false
     @State private var open = false
     @State private var pairing = false
-    @State private var selected: PHAsset?
+    @State private var selected: Shown?
     @State private var position = ScrollPosition(edge: .top)
     @State private var width: CGFloat = 0
     @Namespace private var place
@@ -46,8 +49,8 @@ struct PhotosView: View {
         }
         .background(.page)
         .sheet(isPresented: $pairing) { NavigationStack { PairView() } }
-        .fullScreenCover(item: $selected) { asset in
-            PhotoView(asset: asset).navigationTransition(.zoom(sourceID: asset.localIdentifier, in: place))
+        .fullScreenCover(item: $selected) { shown in
+            PhotoView(asset: shown.asset).navigationTransition(.zoom(sourceID: shown.id, in: place))
         }
     }
 
@@ -90,21 +93,20 @@ struct PhotosView: View {
 
     private func row(_ assets: [PHAsset]) -> some View {
         ScrollView(.horizontal) {
-            LazyHStack(alignment: .top, spacing: 14) { ForEach(assets) { card($0, 244, 268).frame(width: 244) } }.scrollTargetLayout()
+            LazyHStack(alignment: .top, spacing: 14) { ForEach(assets, id: \.localIdentifier) { card($0, 244, 268).frame(width: 244) } }.scrollTargetLayout()
         }
         .contentMargins(.horizontal, 20, for: .scrollContent).scrollIndicators(.hidden).scrollTargetBehavior(.viewAligned)
     }
     private func grid(_ assets: [PHAsset]) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())], spacing: 20) { ForEach(assets) { card($0, 180, 170) } }
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())], spacing: 20) { ForEach(assets, id: \.localIdentifier) { card($0, 180, 170) } }
             .padding(.horizontal, 20)
     }
     private func card(_ asset: PHAsset, _ side: CGFloat, _ height: CGFloat) -> some View {
-        Button { selected = asset } label: { PhotoCard(asset: asset, side: side, height: height, place: place) }.buttonStyle(Press())
+        Button { selected = Shown(asset: asset) } label: { PhotoCard(asset: asset, side: side, height: height, place: place) }.buttonStyle(Press())
             .transition(still ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
     }
 }
 
-extension PHAsset: @retroactive Identifiable { public var id: String { localIdentifier } }
 
 private struct PhotoCard: View {
     let asset: PHAsset, side: CGFloat, height: CGFloat, place: Namespace.ID

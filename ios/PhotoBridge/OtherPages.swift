@@ -6,7 +6,7 @@ import SwiftUI
 
 /// Albums as they are in Photos. Backing up whole albums comes in a later version, so there are no buttons for it here.
 struct AlbumsView: View {
-    struct Album: Identifiable { let id: String, title: String, count: Int, covers: [PHAsset], collection: PHAssetCollection }
+    struct Album: Identifiable, Hashable { let id: String, title: String, count: Int, covers: [PHAsset], collection: PHAssetCollection }
     @Environment(AppModel.self) private var model
     @State private var shared: [Album] = []
     @State private var mine: [Album] = []
@@ -35,6 +35,7 @@ struct AlbumsView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: Album.self) { AlbumView(album: $0) }
         }
         .task(id: model.recent.first?.localIdentifier) {
             (shared, mine) = await Self.load()
@@ -43,7 +44,7 @@ struct AlbumsView: View {
     }
 
     private func link(_ album: Album, @ViewBuilder _ label: () -> some View) -> some View {
-        NavigationLink { AlbumView(album: album) } label: { label() }.buttonStyle(Press()).accessibilityElement(children: .combine)
+        NavigationLink(value: album) { label() }.buttonStyle(Press()).accessibilityElement(children: .combine)
     }
     private func words(_ album: Album) -> some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -87,7 +88,7 @@ struct AlbumsView: View {
 private struct AlbumView: View {
     let album: AlbumsView.Album
     @State private var items: PHFetchResult<PHAsset>?
-    @State private var selected: PHAsset?
+    @State private var selected: Shown?
     @Namespace private var place
     var body: some View {
         ScrollView {
@@ -95,7 +96,7 @@ private struct AlbumView: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 4)], spacing: 4) {
                     ForEach(0..<items.count, id: \.self) { n in
                         let asset = items.object(at: n)
-                        Button { selected = asset } label: { Thumbnail(asset: asset, side: 130).aspectRatio(1, contentMode: .fit).clipShape(.rect(cornerRadius: 10)) }
+                        Button { selected = Shown(asset: asset) } label: { Thumbnail(asset: asset, side: 130).aspectRatio(1, contentMode: .fit).clipShape(.rect(cornerRadius: 10)) }
                             .buttonStyle(Press()).matchedTransitionSource(id: asset.localIdentifier, in: place)
                             .accessibilityLabel("\(asset.mediaType == .video ? "Video" : "Photo"), \(asset.creationDate?.said ?? "no date")")
                     }
@@ -103,14 +104,14 @@ private struct AlbumView: View {
                 .padding(.horizontal, 12)
             }
         }
-        .background(.page).navigationTitle(album.title).navigationBarTitleDisplayMode(.inline)
+        .frame(maxWidth: .infinity).background(.page).navigationTitle(album.title).navigationBarTitleDisplayMode(.inline).toolbarVisibility(.visible, for: .navigationBar)
         .onAppear {
             guard items == nil else { return }
             let options = PHFetchOptions()
             options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
             items = PHAsset.fetchAssets(in: album.collection, options: options)
         }
-        .fullScreenCover(item: $selected) { PhotoView(asset: $0).navigationTransition(.zoom(sourceID: $0.localIdentifier, in: place)) }
+        .fullScreenCover(item: $selected) { PhotoView(asset: $0.asset).navigationTransition(.zoom(sourceID: $0.id, in: place)) }
     }
 }
 
