@@ -7,6 +7,8 @@ enum Mark: Equatable {
     case notIncluded, waiting, sending(Double), onPC, onPixel, confirmed, problem(String)
 }
 
+enum Filter: String, CaseIterable { case all = "All", videos = "Videos", live = "Live", edited = "Edited", raw = "RAW" }
+
 @MainActor @Observable
 final class AppModel {
     static let shared = AppModel()
@@ -19,7 +21,17 @@ final class AppModel {
     var scope: Scope { didSet { if scope != oldValue { defaults.set(try? JSONEncoder().encode(scope), forKey: "scope"); refreshSoon() } } }
     var allowCellular: Bool { didSet { if allowCellular != oldValue { defaults.set(allowCellular, forKey: "cellular"); rebuildClient() } } }
 
-    // Shown on Home
+    // Shown on Photos and Devices
+    /// The PC's last answer, kept while it is away so counts don't vanish.
+    private(set) var hub: HubStatus?
+    /// How many were waiting when this sync began, for the ring.
+    private(set) var total = 0
+    var filter = Filter.all { didSet { if filter != oldValue { shown = Self.pageSize; loadRecent() } } }
+    private(set) var hasMore = false
+    /// False until the library has been read once, so an empty page is never shown by mistake.
+    private(set) var loaded = false
+    private var shown = AppModel.pageSize
+    private static let pageSize = 300
     private(set) var online = false
     private(set) var message = ""
     /// The PC stopped answering in the middle of a sync.
@@ -63,6 +75,11 @@ final class AppModel {
         }
     }
 
+    /// Real progress of this sync, counting the part of the current file that has been sent.
+    var progress: Double {
+        guard syncing, total > 0 else { return 0 }
+        return min(1, max(0, (Double(total - waiting) + (current?.progress ?? 0)) / Double(total)))
+    }
     var hasAccess: Bool { access == .authorized || access == .limited }
     var ready: Bool { pairing != nil && hasAccess && scopeChosen && store != nil }
 
@@ -93,7 +110,7 @@ final class AppModel {
     func unpair() async {
         await stopAndWait()
         Keychain.pairing = nil
-        pairing = nil; online = false; needsNewPairing = false; message = ""
+        pairing = nil; hub = nil; online = false; needsNewPairing = false; message = ""
         rebuildClient()
     }
 
@@ -138,10 +155,45 @@ final class AppModel {
         rows = (try? await store.assets()) ?? rows
         let wanted = await source.assets()
         count(wanted)
+        loadRecent()
+        loaded = true
+    }
+
+    /// The newest photos for the grid. More are read as the page is scrolled.
+    private func loadRecent() {
+        guard hasAccess else { return }
         let options = PhotoKitSource.fetchOptions(newestFirst: true)
-        options.fetchLimit = 300
-        let found = PHAsset.fetchAssets(with: options)
-        recent = found.objects(at: IndexSet(0..<found.count))
+        var found: PHFetchResult<PHAsset>
+        switch filter {
+        case .videos: options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.video.rawValue)
+        case .live: options.predicate = NSPredicate(format: "(mediaSubtypes & %d) != 0", PHAssetMediaSubtype.photoLive.rawValue)
+        case .all, .edited, .raw: break
+        }
+        if filter == .raw {
+            guard let album = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: .smartAlbumRAW, options: nil).firstObject
+            else { recent = []; hasMore = false; return }
+            found = PHAsset.fetchAssets(in: album, options: options)
+        } else { found = PHAsset.fetchAssets(with: options) }
+        if filter == .edited {
+            // Photos cannot search for edits, so look one by one and stop when the page is full.
+            var edited: [PHAsset] = []
+            found.enumerateObjects { [shown] asset, _, stop in
+                if asset.hasAdjustments { edited.append(asset) }
+                if edited.count > shown { stop.pointee = true }
+            }
+            hasMore = edited.count > shown
+            recent = Array(edited.prefix(shown))
+        } else {
+            hasMore = found.count > shown
+            recent = found.objects(at: IndexSet(0..<min(shown, found.count)))
+        }
+    }
+    func loadMore() { if hasMore { shown += Self.pageSize; loadRecent() } }
+
+    /// True only when the PC confirmed the item as it is now.
+    func isSafe(_ asset: PHAsset) -> Bool {
+        guard let row = rows[asset.localIdentifier] else { return false }
+        return row.stored != nil && row.modified == asset.ref.modified
     }
 
     private func count(_ wanted: [AssetRef]) {
@@ -152,6 +204,8 @@ final class AppModel {
     }
 
     func mark(for asset: PHAsset) -> Mark {
+        // Shared albums live in iCloud, not in this library, and are not part of the backup yet.
+        if asset.sourceType.contains(.typeCloudShared) { return .notIncluded }
         if let current, current.id == asset.localIdentifier { return .sending(current.progress) }
         let ref = asset.ref
         if let row = rows[ref.id], row.modified == ref.modified {
@@ -185,8 +239,8 @@ final class AppModel {
     /// Runs one sync, or joins the one already running.
     func sync() async -> SyncEnd {
         if let task { return await task.value }
-        guard let store, let client, ready else { return pairing == nil ? .needsPairing : .paused("Open PhotoBridge to finish setting it up.") }
-        syncing = true; stopping = false
+        guard let store, let client, ready else { return pairing == nil ? .needsPairing : .paused("Open Sandook to finish setting it up.") }
+        syncing = true; stopping = false; total = waiting
         updateIdleTimer()
         let engine = SyncEngine(store: store, source: source, hub: client, folder: URL.temporaryDirectory.appending(path: "Sending"),
                                 device: { await AppModel.shared.device() }, on: { await AppModel.shared.handle($0) })
@@ -202,6 +256,7 @@ final class AppModel {
         case .needsPairing: needsNewPairing = true; online = false; message = HubError.pairAgain.localizedDescription
         case .paused(let why): online = false; message = why
         }
+        if end == .finished, let status = try? await client.connect() { hub = status }
         await refresh()
         updateIdleTimer()
         UIApplication.shared.endBackgroundTask(background)
@@ -230,6 +285,7 @@ final class AppModel {
         do {
             let status = try await client.connect()
             guard !syncing else { return }
+            hub = status
             let returned = !online
             online = true
             if returned { message = status.ready ? "" : "The library drive on the PC is missing." }
@@ -248,7 +304,7 @@ final class AppModel {
         case .message(let text): message = text
         case .link(let up): online = up; linkLost = !up
         case .hub(let status):
-            online = true; linkLost = false
+            hub = status; online = true; linkLost = false
             if var p = pairing, p.hub != status.hub { p.hub = status.hub; pairing = p; Keychain.pairing = p }
         case .sending(let id, let name, let progress): current = (id, name, progress)
         case .changed(let id, let row):
@@ -258,7 +314,7 @@ final class AppModel {
             }
             rows[id] = row
             if current?.id == id { current = nil }
-        case .reload: await refresh()
+        case .reload: await refresh(); total = max(total, waiting)
         }
     }
 

@@ -4,7 +4,7 @@ import PhotoBridgeCore
 /// Lets a Shortcuts automation start a sync, for example when the iPhone starts charging.
 struct SyncPhotosIntent: AppIntent {
     static let title: LocalizedStringResource = "Sync photos"
-    static let description = IntentDescription("Opens PhotoBridge and sends new photos and videos to your PC.")
+    static let description = IntentDescription("Opens Sandook and sends new photos and videos to your PC.")
     static let supportedModes: IntentModes = .foreground(.immediate)
 
     @MainActor func perform() async throws -> some IntentResult {

@@ -27,11 +27,18 @@ struct PhotoBridgeApp: App {
 struct RootView: View {
     @Environment(AppModel.self) private var model
     var body: some View {
-        NavigationStack {
-            if model.pairing == nil { PairView() }
-            else if !model.hasAccess { AccessView() }
-            else if !model.scopeChosen { ScopeView() }
-            else { HomeView() }
+        // Set up once: pair, allow photos, choose what to back up. After that a missing PC is shown inside the tabs.
+        if model.pairing == nil, !model.scopeChosen { NavigationStack { PairView() } }
+        else if !model.hasAccess { AccessView() }
+        else if !model.scopeChosen { ScopeView() }
+        else {
+            TabView {
+                Tab("Photos", systemImage: "photo") { PhotosView() }
+                Tab("Albums", systemImage: "rectangle.stack") { AlbumsView() }
+                Tab("Devices", systemImage: "macbook.and.iphone") { DevicesView() }
+                Tab("Settings", systemImage: "slider.horizontal.3") { SettingsView() }
+            }
+            .tint(.kumkumText)
         }
     }
 }

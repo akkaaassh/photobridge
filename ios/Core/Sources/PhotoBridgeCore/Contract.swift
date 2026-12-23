@@ -58,7 +58,26 @@ public struct HubStatus: Decodable, Equatable, Sendable {
     public var ready: Bool
     public var hub: String
     public var files: Int
-    public init(ready: Bool, hub: String, files: Int) { self.ready = ready; self.hub = hub; self.files = files }
+    /// Everything on the PC, from any device. Hubs older than 0.8 leave both out.
+    public var stored: Int?
+    public var pixel: PixelStatus?
+    public init(ready: Bool, hub: String, files: Int, stored: Int? = nil, pixel: PixelStatus? = nil) {
+        self.ready = ready; self.hub = hub; self.files = files; self.stored = stored; self.pixel = pixel
+    }
+}
+
+/// The Pixel as the PC last saw it.
+public struct PixelStatus: Decodable, Equatable, Sendable {
+    public var name: String
+    public var online: Bool
+    public var last_seen: Double?
+    public var free_bytes: Int64?
+    /// -1 or missing when unknown.
+    public var battery: Int?
+    /// 1 or 0; -1 when unknown.
+    public var charging: Int?
+    /// Files the Pixel confirmed. That is not the same as being in Google Photos.
+    public var delivered: Int?
 }
 
 public struct PairReply: Decodable, Sendable {
@@ -105,7 +124,7 @@ public enum HubError: Error, Equatable, LocalizedError {
         case .rejected(let why): "The PC did not accept this file: \(why)"
         case .libraryUnavailable(let why): why
         case .server(let why): why
-        case .unreachable: "Can’t reach the PC. Check that PhotoBridge is running and both are on the same Wi-Fi."
+        case .unreachable: "Your PC isn’t answering. Check that it’s on, Sandook is open, and it’s connected to home Wi-Fi."
         case .wrongCertificate: "A computer answered, but it is not the PC you paired with. Nothing was sent."
         }
     }

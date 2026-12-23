@@ -16,16 +16,16 @@ struct PairView: View {
                 VStack(spacing: 12) {
                     Image(systemName: "desktopcomputer.and.arrow.down")
                         .font(.largeTitle).foregroundStyle(.tint).accessibilityHidden(true)
-                    Text("Connect to your PC").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    Text("On the PC, open PhotoBridge, choose Devices, then Pair iPhone.")
-                        .foregroundStyle(.secondary)
+                    Text("Connect to your PC").heading(28)
+                    Text("On the PC, open Sandook, choose Devices, then Pair iPhone.")
+                        .font(.fig(16)).foregroundStyle(.ink2)
                 }
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
             }
             Section {
-                Button("Scan Code", systemImage: "qrcode.viewfinder") { problem = nil; scanning = true }
+                MainButton(title: "Scan pairing code") { problem = nil; scanning = true }.listRowInsets(EdgeInsets())
             }
             Section("Or paste the code") {
                 TextField("PB2|https://…", text: $code)
@@ -38,10 +38,11 @@ struct PairView: View {
                 .disabled(code.isEmpty || working)
             }
             if let problem {
-                Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.amber) }
             }
         }
-        .navigationTitle("PhotoBridge")
+        .navigationTitle("Sandook")
+        .scrollContentBackground(.hidden).background(.page)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $scanning) {
             ScanView { text in scanning = false; pair(text) }
@@ -73,7 +74,7 @@ private struct ScanView: View {
                     Scanner(found: found).ignoresSafeArea()
                 } else {
                     ContentUnavailableView {
-                        Label("Camera Not Available", systemImage: "camera")
+                        Label("Camera not available", systemImage: "camera")
                     } description: {
                         Text("Allow the camera in Settings, or paste the code instead.")
                     } actions: {
@@ -81,7 +82,7 @@ private struct ScanView: View {
                     }
                 }
             }
-            .navigationTitle("Scan the Code")
+            .navigationTitle("Scan the code")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } } }
         }
@@ -124,14 +125,14 @@ struct AccessView: View {
     @Environment(\.openURL) private var openURL
     var body: some View {
         ContentUnavailableView {
-            Label("Allow Photo Access", systemImage: "photo.stack")
+            Label("Allow photo access", systemImage: "photo.stack").font(.fig(24, .bold, .title2))
         } description: {
-            Text("Choose Full Access so every photo can be backed up. PhotoBridge only reads your photos. It never changes or deletes them.")
+            Text("Choose Full Access so every photo can be backed up. Sandook only reads your photos. It never changes or deletes them.")
         } actions: {
             if model.access == .notDetermined {
-                Button("Continue") { Task { await model.requestAccess() } }.buttonStyle(.glassProminent)
+                Button("Continue") { Task { await model.requestAccess() } }.buttonStyle(.glassProminent).tint(.kumkum).controlSize(.large)
             } else {
-                Button("Open Settings") { openURL(URL(string: UIApplication.openSettingsURLString)!) }.buttonStyle(.glassProminent)
+                Button("Open Settings") { openURL(URL(string: UIApplication.openSettingsURLString)!) }.buttonStyle(.glassProminent).tint(.kumkum).controlSize(.large)
             }
         }
     }
@@ -142,12 +143,12 @@ struct ScopeView: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         ContentUnavailableView {
-            Label("What Should Be Backed Up?", systemImage: "photo.on.rectangle.angled")
+            Label("What should be backed up?", systemImage: "photo.on.rectangle.angled").font(.fig(24, .bold, .title2))
         } description: {
             Text("You can change this later in Settings.")
         } actions: {
-            Button("Everything") { choose(nil) }.buttonStyle(.glassProminent)
-            Button("Only New Photos from Today") { choose(Calendar.current.startOfDay(for: .now)) }.buttonStyle(.glass)
+            Button("Everything") { choose(nil) }.buttonStyle(.glassProminent).tint(.kumkum).controlSize(.large)
+            Button("Only new photos from today") { choose(Calendar.current.startOfDay(for: .now)) }.buttonStyle(.glass).controlSize(.large)
         }
     }
     private func choose(_ date: Date?) {
