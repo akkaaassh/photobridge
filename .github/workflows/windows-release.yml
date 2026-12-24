@@ -84,6 +84,14 @@ jobs:
           Get-Content (Join-Path $env:TEMP 'PhotoBridge-install.log') -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0 -or (Test-Path $app) -or -not (Test-Path (Join-Path $data 'ci-sentinel.txt'))) { throw 'Uninstall/preservation smoke test failed' }
           foreach ($dir in $links) { if (Test-Path (Join-Path $dir 'Sandook.lnk')) { throw "Shortcut left behind in $dir" } }
+      - name: Keep the test installer
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sandook-Windows-test-installer
+          path: PhotoBridge-Windows-Setup-build-${{ github.run_number }}.exe
+          if-no-files-found: error
+          retention-days: 14
       - name: Publish installer
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
