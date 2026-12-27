@@ -80,7 +80,7 @@ class Bridge:
             try:
                 d=shutil.disk_usage(cfg["library"]);disk={"total":d.total,"used":d.used,"free":d.free}
             except OSError:pass
-        return dict(config=cfg,stats=s,disk=disk,busy=self._busy or self._updating,status=self._status,version=RELEASE["version"],system_dark=system_dark(),transparency=transparency(),task=self._task if self._busy else "",last_check=self._engine.last_check(),backups=self._engine.backups(),update_status=self._update_status,build=BUILD,update_candidate=self._candidate,update_progress=self._update_progress,update_checking=self._checking,cameras=self._engine.cameras(),update_installing=self._updating,gateway=self._gateway.status(),shortcuts=dict(self._index_status))
+        return dict(config=cfg,stats=s,disk=disk,busy=self._busy or self._updating,status=self._status,version=RELEASE["version"],system_dark=system_dark(),transparency=transparency(),task=self._task if self._busy else "",last_check=self._engine.last_check(),backups=self._engine.backups(),update_status=self._update_status,build=BUILD,update_candidate=self._candidate,update_progress=self._update_progress,update_checking=self._checking,cameras=self._engine.cameras(),old_backups=self._engine.old_backups(),update_installing=self._updating,gateway=self._gateway.status(),shortcuts=dict(self._index_status))
     def _dark(self):return self._config["theme"]=="Dark" or self._config["theme"]=="System" and system_dark()
     def media(self,query="",state=None,offset=0):
         if state not in (None,"queued","held","delivered"):raise ValueError("Invalid filter.")
@@ -155,6 +155,14 @@ class Bridge:
         lib=self._config["library"];p=canonical(path)
         if not p.is_dir() or overlap(p,lib) or overlap(p,APP) or self._config["source"] and overlap(p,self._config["source"]):raise ValueError("Choose a historical folder separate from the master library, Resilio and app data.")
         self._submit("import",str(p),lib,bool(hold))
+    def add_old_backup(self,path):
+        if not self._config["library"]:raise ValueError("Choose a master library in Settings first.")
+        lib=self._config["library"];p=canonical(path)
+        if not p.is_dir() or overlap(p,lib) or overlap(p,APP) or self._config["source"] and overlap(p,self._config["source"]):raise ValueError("Choose a backup folder outside your library, the incoming folder and app data.")
+        self._submit("old",str(p),lib)
+    def forget_old_backup(self,folder):
+        if self._busy:raise ValueError("Wait until the current operation finishes.")
+        self._engine.forget_old_backup(str(folder))
     def verify(self):self._submit("verify")
     def set_queue(self,hashes,state):
         self._engine.set_queue(self._hashes(hashes),state)
@@ -282,6 +290,8 @@ class Bridge:
                 progress=lambda text:setattr(self,"_status",text)
                 if task=="verify":
                     ok,bad=self._engine.verify(progress,self._halt);self._status=f"Verification: {ok} passed, {bad} failed."
+                elif task=="old":
+                    n,bad=self._engine.add_old_backup(args[0],args[1],progress,self._halt);self._status=f"Old backup: {n} files recognised"+(f", {bad} errors" if bad else "")+"."
                 else:
                     src,lib=args[:2]
                     result=self._engine.scan(src,lib,"Import" if task=="import" else "Shortcuts" if self._config["shortcuts"] else "Resilio",bool(args[2]) if task=="import" else False,0 if task=="import" else 30,progress,self._halt)

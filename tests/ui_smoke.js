@@ -48,5 +48,8 @@ const html=id=>node(id).innerHTML,t=ctx.test;
   phone.waiting=0;phone.sending=null;await t.refresh();assert.match(html('#sheet-head'),/All photos stored/);
   busy={busy:true,task:'verify',status:'Verifying 3/12'};await t.refresh();assert.match(html('#sheet-body'),/data-action="stop"/);
   extra={transparency:false};await t.refresh();assert.equal(document.body.classList.contains('flat'),true);
+  await t.navigate('storage');assert.match(html('#storage'),/Choose old backup/);
+  extra={old_backups:[{folder:'E:/<August>',checked:'2026-12-20T10:00:00',complete:1,files:1200,bytes:5000000000,matched:900,available:true}]};await t.refresh(true);
+  assert.match(html('#storage'),/E:\/&lt;August&gt;/);assert.match(html('#storage'),/900 already on your iPhone and skipped/);
   console.log('UI contract: all 5 pages, both themes, picking by hand, file details, status bar, update check and confirmation passed.');
 })().catch(e=>{console.error(e);process.exitCode=1});

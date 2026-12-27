@@ -83,4 +83,30 @@ class IPhoneTests(unittest.TestCase):
         self.g.stop();g=self.g
         with patch("gateway.addresses",return_value=["127.0.0.1"]),patch("gateway.private_ip",return_value=True),patch.object(g.announcer,"start"),patch("gateway.tailscale_address",return_value=None):
             self.assertEqual(g.watch("192.168.1.9"),"127.0.0.1");self.assertTrue(g.server);self.assertEqual(g.watch("192.168.1.9"),"127.0.0.1")
+    def old(self,**files):
+        d=self.root/"August";d.mkdir(exist_ok=True)
+        for n,b in files.items():(d/(n+".HEIC")).write_bytes(b)
+        return d
+    def test_old_backup_is_recognised_and_never_copied(self):
+        d=self.old(a=b"august one",b=b"august two");before={p:(p.read_bytes(),p.stat().st_mtime_ns) for p in d.iterdir()}
+        self.assertEqual(self.e.add_old_backup(d,self.lib),(2,0))
+        x=self.item(b"august one",name="Renamed.HEIC")
+        self.assertEqual(self.call("POST","/v1/check",{"items":[x]})[1]["states"],{x["sha"]:"archived"})
+        self.assertEqual(self.begin(x)[1]["state"],"archived")
+        self.assertEqual(self.e.stats()["count"],0);self.assertEqual(self.e.queued_manifest(),[]);self.assertEqual([p for p in self.lib.rglob("*") if p.is_file()],[])
+        self.assertEqual({p:(p.read_bytes(),p.stat().st_mtime_ns) for p in d.iterdir()},before)
+        self.assertEqual((self.e.old_backups()[0]["files"],self.e.old_backups()[0]["matched"]),(2,1))
+        self.assertEqual(self.send(b"september")["result"],"added");self.assertEqual(len(self.e.queued_manifest()),1)
+    def test_old_backup_counts_only_while_the_same_file_is_there(self):
+        d=self.old(a=b"one",b=b"two",c=b"three");self.e.add_old_backup(d,self.lib);sha=lambda b:hashlib.sha256(b).hexdigest()
+        (d/"a.HEIC").unlink();(d/"b.HEIC").write_bytes(b"other")
+        self.assertEqual(self.e.lookup([sha(b"one"),sha(b"two"),sha(b"three")]),{sha(b"one"):"missing",sha(b"two"):"missing",sha(b"three"):"archived"})
+        self.assertEqual(self.e.add_old_backup(d,self.lib),(2,0));self.assertEqual(self.e.lookup([sha(b"other")])[sha(b"other")],"archived")
+        self.assertEqual(self.send(b"one",asset="again")["result"],"added")
+        self.e.forget_old_backup(self.e.old_backups()[0]["folder"]);self.assertEqual(self.e.lookup([sha(b"three")])[sha(b"three")],"missing");self.assertTrue((d/"c.HEIC").exists());self.assertEqual(self.e.old_backups(),[])
+    def test_old_backup_stops_continues_and_refuses_the_library(self):
+        d=self.old(a=b"one",b=b"two",c=b"three");n=iter([False,True])
+        self.assertEqual(self.e.add_old_backup(d,self.lib,stop=lambda:next(n)),(1,0));self.assertFalse(self.e.old_backups()[0]["complete"])
+        self.assertEqual(self.e.add_old_backup(d,self.lib),(3,0));self.assertTrue(self.e.old_backups()[0]["complete"])
+        for bad in (self.lib,self.root,self.root/"nothing"):self.assertRaises(ValueError,self.e.add_old_backup,bad,self.lib)
 if __name__=="__main__":unittest.main()

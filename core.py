@@ -146,6 +146,9 @@ class Engine:
             CREATE INDEX IF NOT EXISTS media_queue ON media(queue_state);
             CREATE INDEX IF NOT EXISTS media_date_idx ON media(media_date);
             CREATE TABLE IF NOT EXISTS cameras(model TEXT PRIMARY KEY, mine INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS old_backups(folder TEXT PRIMARY KEY, checked TEXT NOT NULL, complete INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS old_files(path TEXT PRIMARY KEY, folder TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS old_files_sha ON old_files(sha);
             """)
             have={x["name"] for x in c.execute("PRAGMA table_info(media)")}
             for column in ("origin","camera","choice"):
@@ -408,16 +411,63 @@ class Engine:
         for p in folder.iterdir():
             if SHA_RE.fullmatch(p.stem) and p.is_file() and time.time()-p.stat().st_mtime>days*86400:p.unlink(missing_ok=True)
     def lookup(self,shas):
-        """State the phone may rely on: only a present, verified archive copy counts as stored."""
+        """State the phone may rely on: only a present, verified copy counts as stored, in the library or in an old backup the owner pointed to."""
         result={}
         with self.db() as c:
             for sha in shas:
                 x=c.execute("SELECT path,size,integrity,queue_state,cloud_state FROM media WHERE sha=?",(sha,)).fetchone()
-                if not x:result[sha]="missing";continue
-                try:present=x["integrity"]=="verified" and Path(x["path"]).stat().st_size==x["size"]
+                try:present=bool(x) and x["integrity"]=="verified" and Path(x["path"]).stat().st_size==x["size"]
                 except OSError:present=False
-                result[sha]="missing" if not present else "confirmed" if x["cloud_state"]=="user_confirmed" else "on_pixel" if x["queue_state"]=="delivered" else "archived"
+                result[sha]=("archived" if self._in_old_backup(c,sha) else "missing") if not present else "confirmed" if x["cloud_state"]=="user_confirmed" else "on_pixel" if x["queue_state"]=="delivered" else "archived"
         return result
+    # --- Old backups: recognised where they are, never copied ---------------------------------
+    @staticmethod
+    def _in_old_backup(c,sha):
+        """The exact file is still where it was read, and has not changed since."""
+        for x in c.execute("SELECT path,size,mtime FROM old_files WHERE sha=?",(sha,)):
+            try:
+                if signature(Path(x["path"]))==(x["size"],x["mtime"]):return True
+            except OSError:pass
+        return False
+    def add_old_backup(self,folder,library,progress=lambda *_:None,stop=lambda:False):
+        """Remember the fingerprint of every photo in an old backup, so an iPhone never sends the same file again. Only reads."""
+        root=canonical(folder)
+        if not root.is_dir():raise ValueError("That folder is not available.")
+        if overlap(root,canonical(library)):raise ValueError("Choose a folder outside your library.")
+        key=str(root);files=list(candidate_files(root));errors=0;stopped=False
+        with self.db() as c:
+            c.execute("INSERT OR REPLACE INTO old_backups VALUES(?,?,0)",(key,stamp()))
+            known={x["path"]:(x["size"],x["mtime"]) for x in c.execute("SELECT path,size,mtime FROM old_files WHERE folder=?",(key,))}
+        for n,p in enumerate(files,1):
+            if stop():stopped=True;break
+            progress(f"Reading your old backup: {n}/{len(files)}")
+            try:
+                sig=signature(p)
+                if not sig[0] or known.get(str(p))==sig:continue
+                digest=hash_file(p)
+                if signature(p)!=sig:errors+=1;continue
+                with self.db() as c:c.execute("INSERT OR REPLACE INTO old_files VALUES(?,?,?,?,?)",(str(p),key,digest,*sig))
+            except OSError as e:
+                errors+=1;self.log_once("old:"+str(p),f"{p.name}: {e}")
+        if not stopped:
+            here={str(p) for p in files}
+            with self.db() as c:
+                c.executemany("DELETE FROM old_files WHERE path=? AND folder=?",[(x,key) for x in known if x not in here])
+                c.execute("UPDATE old_backups SET checked=?,complete=1 WHERE folder=?",(stamp(),key))
+        with self.db() as c:total=c.execute("SELECT COUNT(*) FROM old_files WHERE folder=?",(key,)).fetchone()[0]
+        self.log(f"Old backup read: {total} files recognised, {errors} could not be read."+(" It was stopped early." if stopped else ""),"Warning" if errors else "Info")
+        return total,errors
+    def old_backups(self):
+        """matched: files an iPhone has, that were recognised here and so are not in the library."""
+        with self.db() as c:
+            return [dict(x,available=Path(x["folder"]).is_dir()) for x in c.execute("""SELECT b.folder,b.checked,b.complete,COUNT(f.path) files,COALESCE(SUM(f.size),0) bytes,
+                COUNT(DISTINCT CASE WHEN EXISTS(SELECT 1 FROM phone_items i WHERE i.sha=f.sha) AND NOT EXISTS(SELECT 1 FROM media m WHERE m.sha=f.sha) THEN f.sha END) matched
+                FROM old_backups b LEFT JOIN old_files f ON f.folder=b.folder GROUP BY b.folder ORDER BY b.folder""").fetchall()]
+    def forget_old_backup(self,folder):
+        """Forgets the list only. The files in the folder are not touched."""
+        with self.db() as c:
+            c.execute("DELETE FROM old_files WHERE folder=?",(folder,));c.execute("DELETE FROM old_backups WHERE folder=?",(folder,))
+            self.log("Old backup no longer used for matching. Its files were not touched.",c=c)
     def record_phone_item(self,device,meta):
         with self.db() as c:
             c.execute("""INSERT INTO phone_items(device_id,asset_id,resource,sha,name,received,origin) VALUES(?,?,?,?,?,?,?)

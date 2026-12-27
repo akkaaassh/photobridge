@@ -12,6 +12,9 @@ Five simple pages
 - Settings: folders, your own cameras, appearance and updates.
 - The bar at the top right always shows what is happening. Click it for every step.
 
+Old backups are recognised
+- Storage has a new "Choose old backup" button. Your iPhone skips every photo that is already in that folder. Nothing in it is copied, changed or sent to Google Photos.
+
 Unchanged
 - Only photos from your own cameras go to the Pixel by themselves. Everything else waits in "PC only" until you send it.
 - Sandook never deletes a photo, and never says Google Photos is done. Check there yourself.
