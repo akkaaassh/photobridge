@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 import base64, io, re
 import updater
+from single import Single,to_front
 from gateway import Gateway
 from ui_render import render_html
 from thumbs import Thumbs
@@ -72,7 +73,7 @@ class Bridge:
     def __init__(self):
         self._config=load_config();self._engine=Engine(APP/"library.sqlite3");self._thumbs=Thumbs(self._engine,APP/"thumbs");self._gateway=Gateway(self._engine,APP/"gateway",lambda:self._config["library"],self._thumbs)
         self._stop=threading.Event();self._cancel=threading.Event();self._task="";self._commands=queue.Queue();self._lock=threading.RLock()
-        self._busy=False;self._updating=False;self._status="Ready";self._window=None;self._tray=None;self._exit_requested=False
+        self._busy=False;self._updating=False;self._status="Ready";self._window=None;self._tray=None;self._single=None;self._exit_requested=False
         self._index_status={"count":0,"updated":None,"error":""};self._candidate=None;self._update_status="";self._update_progress=0;self._checking=False;self._worker_thread=threading.Thread(target=self._worker,daemon=True)
     def state(self):
         cfg=dict(self._config);s=self._engine.stats();disk=None
@@ -191,9 +192,6 @@ class Bridge:
         elif kind in ("file","parent"):
             p=Path(self._entry(sha)["path"])
             if kind=="parent":p=p.parent
-        elif kind=="help":
-            import webbrowser
-            webbrowser.open("https://help.resilio.com/hc/en-us/articles/205506809-How-to-use-Camera-Backup-all-mobiles");return
         else:raise ValueError("Unknown location.")
         if not p or not Path(p).exists():raise ValueError("The path is not available.")
         open_path(p)
@@ -317,11 +315,18 @@ class Bridge:
             import pystray
             from PIL import Image
             self._tray=pystray.Icon("PhotoBridge",Image.open(ASSETS/"icon-small.png"),"Sandook",menu=pystray.Menu(
-                pystray.MenuItem("Open Sandook",lambda *_:self._window.show(),default=True),
+                pystray.MenuItem("Open Sandook",lambda *_:self._open(),default=True),
                 pystray.MenuItem("Check for photos now",lambda *_:self._tray_scan()),
                 pystray.MenuItem("Exit",lambda *_:self._quit())))
             threading.Thread(target=self._tray.run,daemon=True).start()
         except Exception:self._tray=None
+    def _open(self):
+        try:to_front(self._window)
+        except Exception as exc:self._engine.log_once("open","Opening the window: "+str(exc),"Warning")
+    def _listen(self):
+        """Opens the window when Sandook is started again from the desktop or the Start menu."""
+        while not self._stop.is_set():
+            if self._single.wait() and not self._stop.is_set():self._open()
     def _tray_scan(self):
         try:self.scan()
         except Exception as exc:self._status=str(exc)
@@ -343,6 +348,7 @@ class Bridge:
         threading.Thread(target=self._watch,daemon=True,name="PhotoBridge watch").start()
         threading.Thread(target=self._previews,daemon=True,name="PhotoBridge previews").start()
         if "--minimized" in sys.argv and self._tray:self._window.hide()
+        if self._single:threading.Thread(target=self._listen,daemon=True,name="PhotoBridge open").start()
 
 def self_test():
     """Run by the release build on the packaged app, so a broken bundle is never published."""
@@ -372,15 +378,15 @@ def main():
             (Path(os.getenv("TEMP","/tmp"))/"PhotoBridge-self-test.log").write_text(traceback.format_exc(),encoding="utf-8");sys.exit(1)
         sys.exit(0)
     import webview
-    mutex=None
+    single=None
     if os.name=="nt":
-        import ctypes
-        k=ctypes.WinDLL("kernel32",use_last_error=True)
-        k.CreateMutexW.restype=ctypes.c_void_p
-        mutex=k.CreateMutexW(None,False,"Local\\PhotoBridgeDesktopV1")
-        if ctypes.get_last_error()==183:
-            ctypes.windll.user32.MessageBoxW(None,"Sandook is already running. Open it from its icon near the clock.","Sandook",0);return
-    app=Bridge()
+        single=Single(show="--minimized" not in sys.argv)
+        if not single.first:
+            if not single.answered:
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(None,"Sandook is already running. Open it from its icon near the clock.","Sandook",0)
+            return
+    app=Bridge();app._single=single
     # A strictly self-contained local document; no remote site gets access to the Python bridge.
     app._window=webview.create_window("Sandook",html=render_html(ROOT),js_api=app,width=1110,height=760,min_size=(850,600),background_color="#121110" if app._dark() else "#FFFFFF",text_select=True)
     app._window.events.closing+=app._closing
@@ -388,6 +394,5 @@ def main():
     finally:
         app._stop.set();app._gateway.stop()
         if app._tray:app._tray.stop()
-        if mutex:
-            k.CloseHandle.argtypes=[ctypes.c_void_p];k.CloseHandle(mutex)
+        # The listening thread may still be using the handles; Windows closes them when the program ends.
 if __name__=="__main__":main()

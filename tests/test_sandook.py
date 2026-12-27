@@ -1,5 +1,5 @@
 """The photo grid, previews and phone status added with the Sandook design."""
-import hashlib,io,sqlite3,time,unittest
+import hashlib,io,os,sqlite3,time,unittest,unittest.mock
 from pathlib import Path
 from PIL import Image
 import test_camera
@@ -81,4 +81,19 @@ class SandookTests(unittest.TestCase):
             for t,rows in old.items():self.assertEqual([tuple(x)[:len(rows[0])] for x in c.execute(f"SELECT * FROM {t} ORDER BY 1")],rows,t)
         self.assertTrue(list((self.root/"backups").glob("*before-schema*")));self.assertEqual((g.status()["device"]["name"],len(g.status()["phones"]),g.status()["delivered"]),("Pixel",1,1))
         self.assertEqual(g.manifest()["files"],[]);e.check_origins();e.set_camera(MINE,True);self.assertEqual([x["name"] for x in g.manifest()["files"]],["old.jpg"])
+class OneCopyTests(unittest.TestCase):
+    def test_window_is_shown(self):
+        import single
+        shown=[]
+        class Window:
+            def show(self):shown.append(1)
+        with unittest.mock.patch("single.os.name","posix"):single.to_front(Window())
+        self.assertEqual(shown,[1])
+    @unittest.skipUnless(os.name=="nt","Windows only")
+    def test_second_start_wakes_the_first(self):
+        from single import Single
+        name="SandookTest"+str(os.getpid());a=Single(name=name);self.addCleanup(a.close);self.assertTrue(a.first);self.assertFalse(a.wait(0))
+        b=Single(name=name);self.assertEqual((b.first,b.answered),(False,True));self.assertTrue(a.wait(2));self.assertFalse(a.wait(0))
+        # Started with Windows a second time: nothing should pop up.
+        c=Single(show=False,name=name);self.assertEqual((c.first,c.answered),(False,True));self.assertFalse(a.wait(0))
 if __name__=="__main__":unittest.main()

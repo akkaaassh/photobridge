@@ -80,6 +80,20 @@ jobs:
           $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
           Get-Content (Join-Path $env:TEMP 'PhotoBridge-install.log') -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { throw 'Silent reinstall failed' }
+          # Starting Sandook again must open the running window, without a message box.
+          $exe = Join-Path $app 'PhotoBridge.exe'
+          $first = Start-Process -FilePath $exe -ArgumentList '--minimized' -PassThru
+          Start-Sleep 20; $first.Refresh()
+          if ($first.HasExited) { throw 'Sandook did not stay open' }
+          Write-Host "Before: window=$($first.MainWindowHandle) title=$($first.MainWindowTitle)"
+          if ($first.MainWindowHandle -ne 0) { throw 'Sandook should have started hidden' }
+          $second = Start-Process -FilePath $exe -PassThru
+          if (-not $second.WaitForExit(20000)) { $second.Refresh(); $t = $second.MainWindowTitle; Stop-Process -Id $second.Id,$first.Id -Force; throw "The second start did not finish: $t" }
+          for ($i = 0; $i -lt 20 -and $first.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 500; $first.Refresh() }
+          Write-Host "After: window=$($first.MainWindowHandle) title=$($first.MainWindowTitle)"
+          $opened = $first.MainWindowHandle -ne 0 -and $first.MainWindowTitle -eq 'Sandook'
+          Stop-Process -Id $first.Id -Force; $first.WaitForExit()
+          if (-not $opened) { throw 'The second start did not open the running window' }
           $p = Start-Process -FilePath (Join-Path $app 'Uninstall.exe') -ArgumentList '/S' -PassThru -Wait
           Get-Content (Join-Path $env:TEMP 'PhotoBridge-install.log') -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0 -or (Test-Path $app) -or -not (Test-Path (Join-Path $data 'ci-sentinel.txt'))) { throw 'Uninstall/preservation smoke test failed' }
