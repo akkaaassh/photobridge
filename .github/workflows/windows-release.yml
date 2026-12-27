@@ -86,13 +86,21 @@ jobs:
           $first = Start-Process -FilePath $exe -ArgumentList '--minimized' -PassThru
           Start-Sleep 20; $first.Refresh()
           if ($first.HasExited) { throw 'Sandook did not stay open' }
-          Write-Host "::notice title=Before second start::window=$($first.MainWindowHandle) title=$($first.MainWindowTitle)"
-          if ($first.MainWindowHandle -ne 0) { throw 'Sandook should have started hidden' }
+          function Show-Windows($when) {
+            $list = @(& ./tests/windows_list.ps1 -Id $first.Id)
+            $text = ($list | ForEach-Object { "[title='$($_.Title)' class=$($_.Class) $($_.Width)x$($_.Height) minimised=$($_.Minimised) hung=$($_.Hung) front=$($_.Front)]" }) -join ' '
+            Write-Host "::notice title=$when::$($list.Count) visible $text"
+            $list
+          }
+          if (Show-Windows 'Before second start' | Where-Object { $_.Title -eq 'Sandook' }) { throw 'Sandook should have started hidden' }
           $second = Start-Process -FilePath $exe -PassThru
           if (-not $second.WaitForExit(20000)) { $second.Refresh(); $t = $second.MainWindowTitle; Stop-Process -Id $second.Id,$first.Id -Force; throw "The second start did not finish: $t" }
-          for ($i = 0; $i -lt 20 -and $first.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 500; $first.Refresh() }
-          Write-Host "::notice title=After second start::window=$($first.MainWindowHandle) title=$($first.MainWindowTitle)"
-          $opened = $first.MainWindowHandle -ne 0 -and $first.MainWindowTitle -eq 'Sandook'
+          $good = { $_.Title -eq 'Sandook' -and -not $_.Minimised -and -not $_.Hung -and $_.Width -gt 400 }
+          for ($i = 0; $i -lt 30 -and -not (& ./tests/windows_list.ps1 -Id $first.Id | Where-Object $good); $i++) { Start-Sleep -Milliseconds 500 }
+          Start-Sleep 2
+          $opened = [bool](Show-Windows 'After second start' | Where-Object $good)
+          $log = Join-Path $data 'library.sqlite3'
+          python -c "import sqlite3,sys;[print('::notice title=App log::'+str(tuple(r))) for r in sqlite3.connect(sys.argv[1]).execute('SELECT * FROM events ORDER BY rowid DESC LIMIT 5')]" $log
           Stop-Process -Id $first.Id -Force; $first.WaitForExit(); Start-Sleep 5
           if (-not $opened) { throw 'The second start did not open the running window' }
           $p = Start-Process -FilePath (Join-Path $app 'Uninstall.exe') -ArgumentList '/S' -PassThru -Wait
