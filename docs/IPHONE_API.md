@@ -27,7 +27,7 @@ Implemented in `gateway.py`; `tests/test_iphone.py` shows every call working.
 - `captured_at`: ISO 8601 with offset.
 - `origin`: optional. `camera` (joined the library right after it was taken), `screenshot` (also screen recordings) or `added` (AirDrop, downloads, other apps). Only the owner's own camera captures go to the Pixel; everything is archived. Any other value counts as `added`. Without it, the PC judges by the camera details in the file alone.
 
-**state**: `missing`, `archived` (verified on the PC, in the library or in an old backup folder the owner chose to match against), `on_pixel`, `confirmed` (the owner checked Google Photos).
+**state**: `missing`, `archived` (verified on the PC, in the library or in an old backup folder the owner chose to match against), `on_pixel`, `confirmed` (the owner checked Google Photos), `deleted` (the owner deleted it on the PC: no tick, and do not send it again. `upload/begin` answers 400 with the reason).
 
 ## Errors
 | Status | Code | Do |

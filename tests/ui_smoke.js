@@ -52,5 +52,11 @@ const html=id=>node(id).innerHTML,t=ctx.test;
   await t.navigate('storage');assert.match(html('#storage'),/Choose old backup/);
   extra={old_backups:[{folder:'E:/<August>',checked:'2026-12-20T10:00:00',complete:1,files:1200,bytes:5000000000,matched:900,available:true}]};await t.refresh(true);
   assert.match(html('#storage'),/E:\/&lt;August&gt;/);assert.match(html('#storage'),/900 already on your iPhone and skipped/);
+  // Deleting always asks first, and says what happens.
+  let deleted=null;api.delete=async x=>{deleted=x;return {deleted:x,kept:[]}};api.answer_gone=async v=>{deleted=v};
+  await t.navigate('photos','all');await t.openPhoto(A);assert.match(html('#v-panel'),/data-action="delete"/);await t.action('delete');assert.equal(deleted,null);assert.match(html('#modal-content'),/Recycle Bin/);assert.match(html('#modal-content'),/hasn’t reached the Pixel yet/);
+  await node('#modal-actions').children[1].onclick();assert.equal(JSON.stringify(deleted),JSON.stringify([A]));
+  extra={gone:80,deleted:3};await t.refresh(true);assert.match(html('#notice'),/80 files disappeared/);await t.action('gone-yes');assert.notEqual(deleted,true);await node('#modal-actions').children[1].onclick();assert.equal(deleted,true);
+  await t.navigate('storage');assert.match(html('#storage'),/3 deleted files/);
   console.log('UI contract: all 5 pages, both themes, picking by hand, file details, status bar, update check and confirmation passed.');
 })().catch(e=>{console.error(e);process.exitCode=1});

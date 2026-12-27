@@ -284,10 +284,12 @@ class Gateway:
         if not isinstance(items,list) or not 0<len(items)<=500:raise ValueError("Send 1 to 500 items")
         self._library();metas=[self._meta(x) for x in items];states=self.engine.lookup({m["sha"] for m in metas})
         for m in metas:
-            if states[m["sha"]]!="missing":self.engine.record_phone_item(device,m)
+            if states[m["sha"]] not in ("missing","deleted"):self.engine.record_phone_item(device,m)
         return {"states":states}
     def begin(self,device,data):
         meta=self._meta(data);library=self._library();state=self.engine.lookup([meta["sha"]])[meta["sha"]]
+        # Every iPhone app shows this sentence with the photo and goes on with the next one.
+        if state=="deleted":raise ValueError("You deleted it from your PC, so it isn't sent again.")
         if state!="missing":
             self.engine.record_phone_item(device,meta);return {"state":state,"offset":meta["size"]}
         part=self.engine.part_path(library,meta["sha"]);have=part.stat().st_size if part.exists() else 0

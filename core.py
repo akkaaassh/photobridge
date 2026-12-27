@@ -1,4 +1,4 @@
-"""PhotoBridge local archive engine. No network listeners or destructive actions."""
+"""PhotoBridge local archive engine. No network listeners. Library files leave only through delete(), on the owner's request."""
 from __future__ import annotations
 import datetime as dt
 import hashlib
@@ -29,6 +29,8 @@ GOOGLE_VIDEO_LIMIT = 10 * 1024 ** 3
 SHA_RE = re.compile(r"^[a-f0-9]{64}$")
 RESERVED = {"con","prn","aux","nul",*(f"com{i}" for i in range(1,10)),*(f"lpt{i}" for i in range(1,10))}
 MISMATCH_AFTER = 60
+# More files than this vanishing at once may be a mistake or a drive problem, so the owner is asked.
+ASK_ABOVE = 50
 COUNTS = ("added","duplicate","repaired","waiting","mismatch","skipped","errors")
 # What the Pixel may see. A file whose origin was never checked is not offered, unless the owner chose it.
 READY="queue_state='queued' AND integrity='verified' AND kind IN ('Photo','Video') AND (origin!='' OR choice='user')"
@@ -149,6 +151,8 @@ class Engine:
             CREATE TABLE IF NOT EXISTS old_backups(folder TEXT PRIMARY KEY, checked TEXT NOT NULL, complete INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS old_files(path TEXT PRIMARY KEY, folder TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS old_files_sha ON old_files(sha);
+            CREATE TABLE IF NOT EXISTS deleted(sha TEXT PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL, row TEXT NOT NULL, time TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS still_wanted(sha TEXT PRIMARY KEY);
             """)
             have={x["name"] for x in c.execute("PRAGMA table_info(media)")}
             for column in ("origin","camera","choice"):
@@ -159,6 +163,7 @@ class Engine:
             if c.execute("PRAGMA user_version").fetchone()[0]<SCHEMA:c.execute(f"PRAGMA user_version={SCHEMA}")
         self.observed={}
         self._pending_uploads={}
+        self._ignored={};self._gone=set();self._not_back={};self.gone=[]
     @contextmanager
     def db(self):
         c=sqlite3.connect(self.db_path,timeout=20)
@@ -206,6 +211,8 @@ class Engine:
                 sig=signature(p)
                 if sig[0]==0:
                     count["waiting"]+=1; continue
+                if origin!="Import" and self._ignored.get(key)==sig:
+                    count["skipped"]+=1; continue
                 with self.db() as c:
                     prior=c.execute("SELECT s.*,m.integrity FROM sources s JOIN media m ON s.sha=m.sha WHERE s.path=?",(key,)).fetchone()
                 if prior and (prior["size"],prior["mtime"])==sig:
@@ -236,7 +243,11 @@ class Engine:
         digest=hash_file(p)
         if stop(): raise InterruptedError()
         if signature(p)!=sig or expected is not None and digest!=expected: return "waiting"
-        with self.db() as c:existing=c.execute("SELECT * FROM media WHERE sha=?",(digest,)).fetchone()
+        with self.db() as c:
+            existing=c.execute("SELECT * FROM media WHERE sha=?",(digest,)).fetchone()
+            # A deleted photo still in the incoming folder must not come back. Importing it by hand brings it back.
+            if not existing and origin!="Import" and c.execute("SELECT 1 FROM deleted WHERE sha=?",(digest,)).fetchone():
+                self._ignored[str(p)]=sig;return "skipped"
         if existing and self._healthy(existing,digest):
             if signature(p)!=sig: return "waiting"
             self._record_source(p,sig,digest,1)
@@ -325,6 +336,7 @@ class Engine:
                     (digest,name,str(dest),size,kind,date.isoformat(),date_source,stamp(),source,"verified",stamp(),"local_only" if kind=="Sidecar" else "held","unverified",came,camera,"user" if hold else ""))
                 # An iPhone upload is decided in record_phone_item, once what the phone knows about it is stored.
                 if source!="iPhone":self._decide(c,digest)
+                c.execute("DELETE FROM deleted WHERE sha=?",(digest,))
                 st=dest.stat()
                 c.execute("INSERT OR REPLACE INTO index_checks VALUES(?,?,?,?,?)",(digest,str(dest),st.st_size,st.st_mtime_ns,st.st_ctime_ns))
             return "added"
@@ -380,6 +392,7 @@ class Engine:
         with self.db() as c:
             c.execute("UPDATE media SET integrity=?,path=?,checked=? WHERE sha=?",(state,str(path),stamp(),digest))
             c.execute("DELETE FROM index_checks WHERE sha=?",(digest,))
+            if state=="verified":c.execute("DELETE FROM still_wanted WHERE sha=?",(digest,))
         self._bad.pop(digest,None)
     def recheck_errors(self,stop=lambda:False):
         """A drive hiccup must not leave a healthy file marked as broken."""
@@ -411,15 +424,142 @@ class Engine:
         for p in folder.iterdir():
             if SHA_RE.fullmatch(p.stem) and p.is_file() and time.time()-p.stat().st_mtime>days*86400:p.unlink(missing_ok=True)
     def lookup(self,shas):
-        """State the phone may rely on: only a present, verified copy counts as stored, in the library or in an old backup the owner pointed to."""
+        """State the phone may rely on: only a present, verified copy counts as stored, in the library or in an old backup the owner pointed to.
+        'deleted': the owner removed it here, so it is neither stored nor wanted again."""
         result={}
         with self.db() as c:
             for sha in shas:
                 x=c.execute("SELECT path,size,integrity,queue_state,cloud_state FROM media WHERE sha=?",(sha,)).fetchone()
                 try:present=bool(x) and x["integrity"]=="verified" and Path(x["path"]).stat().st_size==x["size"]
                 except OSError:present=False
-                result[sha]=("archived" if self._in_old_backup(c,sha) else "missing") if not present else "confirmed" if x["cloud_state"]=="user_confirmed" else "on_pixel" if x["queue_state"]=="delivered" else "archived"
+                result[sha]=("archived" if self._in_old_backup(c,sha) else "deleted" if not x and c.execute("SELECT 1 FROM deleted WHERE sha=?",(sha,)).fetchone() else "missing") if not present else "confirmed" if x["cloud_state"]=="user_confirmed" else "on_pixel" if x["queue_state"]=="delivered" else "archived"
         return result
+    # --- Deleting, in the app or in the library folder ----------------------------------------
+    @staticmethod
+    def _parts(c,rows):
+        """Hidden files that belong only to these photos: Live Photo motion and edit details."""
+        found={x["sha"]:x for x in rows};taken=set(found);edits="('fullSizePhoto','fullSizeVideo','fullSizePairedVideo','adjustmentData','adjustmentBasePhoto','adjustmentBaseVideo','adjustmentBasePairedVideo')"
+        hidden=f"(kind='Sidecar' OR origin='{LIVE}')"
+        for x in rows:
+            near=c.execute(f"""SELECT * FROM media WHERE {hidden} AND sha IN (SELECT b.sha FROM phone_items a JOIN phone_items b
+                ON b.device_id=a.device_id AND b.asset_id=a.asset_id AND (a.resource IN {edits})=(b.resource IN {edits}) WHERE a.sha=?)""",(x["sha"],)).fetchall()
+            stem=str(Path(x["path"]).with_suffix(""))
+            # substr, not LIKE: file names may hold % and _.
+            near+=[y for y in c.execute(f"SELECT * FROM media WHERE {hidden} AND substr(path,1,?)=? AND sha NOT IN (SELECT sha FROM phone_items)",(len(stem),stem)) if str(Path(y["path"]).with_suffix(""))==stem]
+            for y in near:
+                if y["sha"] in found:continue
+                # Another photo that stays may use the same file.
+                users={z[0] for z in c.execute(f"""SELECT m.sha FROM phone_items a JOIN phone_items b ON b.device_id=a.device_id AND b.asset_id=a.asset_id AND (a.resource IN {edits})=(b.resource IN {edits})
+                    JOIN media m ON m.sha=b.sha WHERE a.sha=? AND NOT (m.kind='Sidecar' OR m.origin='{LIVE}')""",(y["sha"],))}
+                base=str(Path(y["path"]).with_suffix(""))
+                if not users:users={z["sha"] for z in c.execute(f"SELECT sha,path FROM media WHERE NOT {hidden} AND substr(path,1,?)=?",(len(base),base)) if str(Path(z["path"]).with_suffix(""))==base}
+                if users<=taken:found[y["sha"]]=y
+        return list(found.values())
+    def _forget(self,c,rows):
+        """Takes files that are gone out of the app, but remembers them so no phone sends them again."""
+        for x in rows:
+            c.execute("INSERT OR REPLACE INTO deleted VALUES(?,?,?,?,?)",(x["sha"],x["path"],x["size"],json.dumps(dict(x),ensure_ascii=False),stamp()))
+            for table in ("sources","index_checks","still_wanted","media"):c.execute(f"DELETE FROM {table} WHERE sha=?",(x["sha"],))
+    def delete(self,hashes,library,recycle):
+        """Moves these photos from the library to the Recycle Bin. Returns the ones gone and the names of any that stayed."""
+        master=canonical(library)
+        if not master.is_dir():raise ValueError("The library drive isn't connected.")
+        with self.write_lock:
+            with self.db() as c:
+                asked=[x for x in (c.execute("SELECT * FROM media WHERE sha=?",(s,)).fetchone() for s in dict.fromkeys(hashes)) if x]
+                rows=self._parts(c,asked)
+            files=[]
+            for x in rows:
+                p=Path(x["path"])
+                try:
+                    # A file changed by another program is not the photo shown here, so it is left alone.
+                    if p.is_file() and not p.is_symlink() and not is_reparse(p) and p.stat().st_size==x["size"]:files.append(p)
+                except OSError:pass
+            if files:recycle(files)
+            if not master.is_dir():raise ValueError("The library drive was disconnected.")
+            gone=[x for x in rows if not os.path.lexists(x["path"]) and (self._beneath(x["path"],master) or Path(x["path"]).parent.is_dir())]
+            shas={x["sha"] for x in gone};done=[x["sha"] for x in asked if x["sha"] in shas]
+            with self.db() as c:
+                self._forget(c,gone)
+                if done:self.log(f"Deleted from this PC: {len(done)} items.",c=c)
+        return {"deleted":done,"kept":[x["name"] for x in asked if x["sha"] not in shas]}
+    def notice_removed(self,library):
+        """Follows what the owner does in the library folder itself: deleted files leave the app, moved ones are found, restored ones return."""
+        master=canonical(library)
+        if not master.is_dir():return []
+        self._bring_back()
+        with self.db() as c:rows=c.execute("SELECT sha,path,size FROM media WHERE sha NOT IN (SELECT sha FROM still_wanted)").fetchall()
+        folders={};gone=[]
+        for x in rows:folders.setdefault(os.path.dirname(x["path"]),[]).append(x)
+        for folder,held in folders.items():
+            try:
+                with os.scandir(folder) as d:names={os.path.normcase(e.name) for e in d}
+            except (FileNotFoundError,NotADirectoryError):
+                # An older library on a drive that is not connected says nothing about its files.
+                if not self._beneath(folder,master):continue
+                names=set()
+            except OSError:continue
+            gone+=[x for x in held if os.path.normcase(os.path.basename(x["path"])) not in names and not os.path.lexists(x["path"])]
+        # Seen twice in a row: some programs save by replacing the file.
+        before,self._gone=self._gone,{x["sha"] for x in gone}
+        gone=[x for x in gone if x["sha"] in before]
+        if gone and {x["sha"] for x in gone}!=set(self.gone):gone=self._find_moved(master,gone,{os.path.normcase(x["path"]) for x in rows})
+        if not master.is_dir():return []
+        if len(gone)>ASK_ABOVE or len(gone)>1 and len(gone)==len(rows):
+            self.gone=[x["sha"] for x in gone];return []
+        self.gone=[]
+        return self._removed([x["sha"] for x in gone])
+    def _removed(self,shas):
+        with self.write_lock,self.db() as c:
+            rows=[x for x in (c.execute("SELECT * FROM media WHERE sha=?",(s,)).fetchone() for s in shas) if x and not os.path.lexists(x["path"])]
+            self._forget(c,rows)
+            if rows:self.log(f"Removed from the library folder: {len(rows)} files.",c=c)
+        return [x["sha"] for x in rows]
+    def answer_gone(self,library,deleted):
+        """The owner's answer when many files vanished at once. Not deleted: they stay listed, and the iPhone sends them again."""
+        shas,self.gone=self.gone,[]
+        if not canonical(library).is_dir():raise ValueError("The library drive isn't connected.")
+        if deleted:return self._removed(shas)
+        with self.write_lock,self.db() as c:
+            for s in shas:
+                c.execute("INSERT OR IGNORE INTO still_wanted VALUES(?)",(s,));c.execute("UPDATE media SET integrity='error',checked=? WHERE sha=?",(stamp(),s))
+        return []
+    def _find_moved(self,master,gone,known):
+        """Files the owner moved or renamed inside the library keep their place in the app."""
+        sizes={};left={x["sha"]:x for x in gone}
+        for x in gone:sizes.setdefault(x["size"],set()).add(x["sha"])
+        for p in candidate_files(master):
+            if not left:break
+            try:
+                if os.path.normcase(str(p)) in known or p.stat().st_size not in sizes:continue
+                digest=hash_file(p)
+            except OSError:continue
+            if digest in left:
+                with self.write_lock:self._mark(digest,p,"verified")
+                del left[digest]
+        return list(left.values())
+    def _bring_back(self):
+        """A photo restored from the Recycle Bin shows up again as it was."""
+        with self.db() as c:rows=c.execute("SELECT * FROM deleted").fetchall()
+        for x in rows:
+            p=Path(x["path"])
+            try:
+                sig=signature(p)
+                if sig[0]!=x["size"] or self._not_back.get(x["sha"])==sig:continue
+                if hash_file(p)!=x["sha"]:self._not_back[x["sha"]]=sig;continue
+            except OSError:continue
+            row=json.loads(x["row"]);row.update(integrity="verified",checked=stamp())
+            with self.write_lock,self.db() as c:
+                have=[y["name"] for y in c.execute("PRAGMA table_info(media)")];row={k:v for k,v in row.items() if k in have}
+                if c.execute(f"INSERT OR IGNORE INTO media({','.join(row)}) VALUES({','.join('?'*len(row))})",tuple(row.values())).rowcount:
+                    c.execute("DELETE FROM deleted WHERE sha=?",(x["sha"],));self._decide(c,x["sha"]);self.log("Back in your library: "+row["name"],c=c)
+    def deleted_count(self):
+        with self.db() as c:return c.execute("SELECT COUNT(*) FROM deleted WHERE json_extract(row,'$.kind')!='Sidecar' AND json_extract(row,'$.origin')!=?",(LIVE,)).fetchone()[0]
+    def allow_again(self):
+        """Forgets what was deleted, so phones may send those photos again. Restores nothing by itself."""
+        with self.write_lock,self.db() as c:
+            c.execute("DELETE FROM deleted");self.log("Deleted photos may be sent again.",c=c)
+        self._ignored.clear()
     # --- Old backups: recognised where they are, never copied ---------------------------------
     @staticmethod
     def _in_old_backup(c,sha):
@@ -550,6 +690,7 @@ class Engine:
                             if key not in self._errors:self.log_once(key,f"Not archived: {p.name} does not match the hash its sender gave (expected {expected[:12]}, received {hash_file(p)[:12]}). The file is still in {folder}.")
                         continue
                     if not sig[0]:count["waiting"]+=1;continue
+                    if self._ignored.get(key)==sig:count["skipped"]+=1;continue
                     with self.db() as c:
                         prior=c.execute("SELECT s.sha,s.size,s.mtime,m.integrity FROM sources s JOIN media m ON s.sha=m.sha WHERE s.path=?",(str(p),)).fetchone()
                     if prior and prior["sha"]==expected and prior["integrity"]=="verified" and (prior["size"],prior["mtime"])==sig:

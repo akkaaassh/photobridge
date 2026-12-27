@@ -6,6 +6,7 @@ from pathlib import Path
 import base64, io, re
 import updater
 from single import Single,to_front
+from recycle import to_bin
 from gateway import Gateway
 from ui_render import render_html
 from thumbs import Thumbs
@@ -81,7 +82,7 @@ class Bridge:
             try:
                 d=shutil.disk_usage(cfg["library"]);disk={"total":d.total,"used":d.used,"free":d.free}
             except OSError:pass
-        return dict(config=cfg,stats=s,disk=disk,busy=self._busy or self._updating,status=self._status,version=RELEASE["version"],system_dark=system_dark(),transparency=transparency(),task=self._task if self._busy else "",last_check=self._engine.last_check(),backups=self._engine.backups(),update_status=self._update_status,build=BUILD,update_candidate=self._candidate,update_progress=self._update_progress,update_checking=self._checking,cameras=self._engine.cameras(),old_backups=self._engine.old_backups(),update_installing=self._updating,gateway=self._gateway.status(),shortcuts=dict(self._index_status))
+        return dict(config=cfg,stats=s,disk=disk,busy=self._busy or self._updating,status=self._status,version=RELEASE["version"],system_dark=system_dark(),transparency=transparency(),task=self._task if self._busy else "",last_check=self._engine.last_check(),backups=self._engine.backups(),update_status=self._update_status,build=BUILD,update_candidate=self._candidate,update_progress=self._update_progress,update_checking=self._checking,cameras=self._engine.cameras(),old_backups=self._engine.old_backups(),deleted=self._engine.deleted_count(),gone=len(self._engine.gone),update_installing=self._updating,gateway=self._gateway.status(),shortcuts=dict(self._index_status))
     def _dark(self):return self._config["theme"]=="Dark" or self._config["theme"]=="System" and system_dark()
     def media(self,query="",state=None,offset=0):
         if state not in (None,"queued","held","delivered"):raise ValueError("Invalid filter.")
@@ -167,6 +168,16 @@ class Bridge:
     def verify(self):self._submit("verify")
     def set_queue(self,hashes,state):
         self._engine.set_queue(self._hashes(hashes),state)
+    def delete(self,hashes):
+        if not self._config["library"]:raise ValueError("Choose a master library in Settings first.")
+        if self._updating:raise ValueError("Wait until the update finishes.")
+        x=self._engine.delete(self._hashes(hashes),self._config["library"],to_bin);self._drop_previews(x["deleted"]);return x
+    def answer_gone(self,deleted):self._drop_previews(self._engine.answer_gone(self._config["library"],bool(deleted)))
+    def allow_again(self):self._engine.allow_again()
+    def _drop_previews(self,hashes):
+        for sha in hashes:
+            try:self._thumbs.cached(sha).unlink(missing_ok=True)
+            except OSError:pass
     def cloud(self,hashes,confirmed):self._engine.set_cloud(self._hashes(hashes),bool(confirmed))
     def _hashes(self,hashes):
         if not isinstance(hashes,list) or len(hashes)>250 or any(not isinstance(x,str) or not re.fullmatch(r"[0-9a-f]{64}",x) for x in hashes):raise ValueError("Invalid file selection.")
@@ -255,6 +266,12 @@ class Bridge:
                 # ES_CONTINUOUS, plus ES_SYSTEM_REQUIRED while wanted. The screen may still turn off.
                 ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(0x80000001 if want else 0x80000000))
             awake=want
+    def _follow(self):
+        """Keeps the app in step with what the owner deletes, moves or restores in the library folder."""
+        while not self._stop.wait(4 if self._engine._gone and not self._engine.gone else 10):
+            if self._updating or not self._config["library"]:continue
+            try:self._drop_previews(self._engine.notice_removed(self._config["library"]))
+            except Exception as exc:self._engine.log_once("follow","Following the library folder: "+str(exc),"Warning")
     def _previews(self):
         """Fills in missing previews quietly, a little at a time, and only while nothing else is running."""
         while not self._stop.wait(30):
@@ -346,6 +363,7 @@ class Bridge:
             try:self._gateway.watch(self._config["gateway_host"])
             except Exception as exc:self._engine.log_once("gateway","Server could not start: "+str(exc))
         threading.Thread(target=self._watch,daemon=True,name="PhotoBridge watch").start()
+        threading.Thread(target=self._follow,daemon=True,name="PhotoBridge library").start()
         threading.Thread(target=self._previews,daemon=True,name="PhotoBridge previews").start()
         if "--minimized" in sys.argv and self._tray:self._window.hide()
         if self._single:threading.Thread(target=self._listen,daemon=True,name="PhotoBridge open").start()
